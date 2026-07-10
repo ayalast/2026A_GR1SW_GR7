@@ -80,25 +80,41 @@ void main()
 
     result += CalcSpotLight(spotLight, norm, FragPos, viewDir, albedo);
 
-    // --- Paneles de techo: emision solo si hay luz real; apagados en dark ---
-    // Los cuadrados blancos son albedo del mesh; sin esto se ven "encendidos" en zonas oscuras.
+    float distToCamera = length(viewPos - FragPos);
+
+    // --- Paneles de techo: DEBEN coincidir con la iluminacion del ambiente ---
+    // Problema: el albedo blanco del mesh se sigue leyendo "encendido" al fondo del
+    // pasillo aunque paredes/suelo ya esten negros (niebla + pocas luces activas).
+    // Juan: si el fondo esta oscuro, los focos del techo tambien deben verse apagados.
     if (isCeiling)
     {
         float litAmount = length(result);
-        // Mas estricto: paneles no brillan con luz residual debil
-        float litMask = smoothstep(0.04, 0.18, litAmount);
+        // Umbral mas estricto: residual de dirLight/fill no enciende paneles
+        float litMask = smoothstep(0.08, 0.28, litAmount);
 
         // Texels muy claros = panel fluorescente (vs rejilla gris del techo)
         float luma = dot(albedo, vec3(0.299, 0.587, 0.114));
         float panelMask = smoothstep(0.55, 0.82, luma);
 
-        // Boost + auto-emision SOLO en paneles de zonas lit (mapa se siente mas claro con luces)
-        result *= mix(1.0, 1.72, litMask * panelMask);
-        result += albedo * 0.48 * litMask * panelMask;
+        // Visibilidad por distancia: al alejarse, los focos se "apagan" con el ambiente
+        // (antes que la niebla general, para no ver cuadros blancos en el vacio negro)
+        float nearVis = 1.0 - smoothstep(32.0, 78.0, distToCamera);
 
-        // En dark: paneles blancos se apagan (gris humo), rejilla un poco menos
-        float darkPanel = (1.0 - litMask);
-        result *= mix(1.0, mix(0.55, 0.12, panelMask), darkPanel);
+        // Solo brillan si HAY luz real cerca Y estan a distancia legible
+        float glow = litMask * nearVis;
+
+        // Boost + auto-emision SOLO con glow (zonas lit cercanas)
+        result *= mix(1.0, 1.72, glow * panelMask);
+        result += albedo * 0.48 * glow * panelMask;
+
+        // Sin glow: paneles casi negros (apagados), rejilla tambien baja
+        float darkPanel = 1.0 - glow;
+        result *= mix(1.0, mix(0.40, 0.035, panelMask), darkPanel);
+
+        // Extincion extra del techo al fondo (mas agresiva que paredes)
+        // Asi no quedan "luces flotando" en el negro del pasillo lejano
+        float ceilExtinct = smoothstep(40.0, 95.0, distToCamera);
+        result *= (1.0 - ceilExtinct * 0.92);
     }
 
     // Relleno minimo global (NO sube dark zones; el brillo lit viene de point lights ON)
@@ -108,10 +124,9 @@ void main()
         result += albedo * fill;
     }
 
-    // Niebla a distancia
-    float distToCamera = length(viewPos - FragPos);
-    float fogStart = 70.0;
-    float fogEnd = 160.0;
+    // Niebla a distancia (ambiente general)
+    float fogStart = 55.0;
+    float fogEnd = 130.0;
     float fogFactor = smoothstep(fogStart, fogEnd, distToCamera);
     result = mix(result, vec3(0.0), fogFactor);
 
