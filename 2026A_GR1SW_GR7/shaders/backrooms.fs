@@ -66,10 +66,17 @@ void main()
 
     // Suelo: normal hacia arriba
     bool isFloor = (!isCeiling) && (norm.y > 0.55);
+    // Paredes verticales (wallpaper): aqui el bug de "panal vs suave"
+    bool isWall = (!isCeiling) && (!isFloor) && (abs(norm.y) < 0.45);
 
     vec3 viewDir = normalize(viewPos - FragPos);
 
-    vec3 result = CalcDirLight(dirLight, norm, viewDir, albedo);
+    // En PAREDES la iluminacion se calcula con albedo blanco y al final se
+    // multiplica por el wallpaper. Asi la luz solo cambia BRILLO, no el
+    // contraste del patron (evita un muro "panal" y el de al lado "suave").
+    vec3 shadeAlbedo = isWall ? vec3(1.0) : albedo;
+
+    vec3 result = CalcDirLight(dirLight, norm, viewDir, shadeAlbedo);
 
     int lightsToCount = numActivePointLights;
     if (lightsToCount > NR_POINT_LIGHTS)
@@ -79,7 +86,7 @@ void main()
     // cuando 20-40 focos se suman cerca del jugador).
     vec3 pointAccum = vec3(0.0);
     for (int i = 0; i < lightsToCount; i++)
-        pointAccum += CalcPointLight(pointLights[i], norm, FragPos, viewDir, albedo, isCeiling);
+        pointAccum += CalcPointLight(pointLights[i], norm, FragPos, viewDir, shadeAlbedo, isCeiling);
 
     // Soft-knee: deja lit agradable pero no deja que se dispare a blanco puro
     {
@@ -99,7 +106,18 @@ void main()
     }
     result += pointAccum;
 
-    result += CalcSpotLight(spotLight, norm, FragPos, viewDir, albedo);
+    result += CalcSpotLight(spotLight, norm, FragPos, viewDir, shadeAlbedo);
+
+    // Wallpaper estable: result es "cuanta luz hay"; el patron = albedo del muro
+    if (isWall)
+    {
+        float lightAmt = max(dot(result, vec3(0.299, 0.587, 0.114)), 0.0);
+        // Ligerisimo tinte de la luz (calido fluorescentes) sin reventar contraste
+        vec3 lightTint = result / max(lightAmt, 1e-4);
+        lightTint = mix(vec3(1.0), lightTint, 0.12);
+        lightTint = clamp(lightTint, 0.85, 1.15);
+        result = albedo * lightAmt * lightTint;
+    }
 
     float distToCamera = length(viewPos - FragPos);
 
@@ -144,6 +162,16 @@ void main()
     {
         float fill = isFloor ? 0.014 : 0.020;
         result += albedo * fill;
+        // En paredes el fill tambien debe respetar el contraste del albedo
+        // (ya esta como albedo * fill; OK)
+    }
+
+    // Segunda estabilizacion por si fill/otras sumas alteran el ratio (solo paredes)
+    if (isWall)
+    {
+        float aL = max(dot(albedo, vec3(0.299, 0.587, 0.114)), 1e-4);
+        float rL = max(dot(result, vec3(0.299, 0.587, 0.114)), 0.0);
+        result = albedo * (rL / aL);
     }
 
     // Niebla a distancia: un poco mas lejos para alinear con paneles (transicion suave)
@@ -152,7 +180,7 @@ void main()
     float fogFactor = smoothstep(fogStart, fogEnd, distToCamera);
     result = mix(result, vec3(0.0), fogFactor);
 
-    // Tone map por luminancia: midtones legibles, highlights NO se van a blanco puro
+    // Tone map SOLO por luminancia (mantiene el contraste relativo del wallpaper)
     float lumaIn = max(dot(result, vec3(0.299, 0.587, 0.114)), 1e-5);
     float mapped = (lumaIn / (lumaIn + 0.62)) * 1.22;
     // Tope suave de blancos (evita "flash" al pegarte a la pared final)
