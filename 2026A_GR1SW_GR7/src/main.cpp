@@ -63,6 +63,13 @@ static const float STREAM_SHADOW_RADIUS = 32.0f; // sombras solo cerca
 static const float STREAM_LIGHT_RADIUS  = 52.0f; // point lights del techo relevantes
 static const int   STREAM_MAX_POINT_LIGHTS = 36;
 
+// --- Iteracion de iluminacion (arranque rapido) ---
+// true  = solo mapa (paredes/techo/suelo) + colisiones + border + luces + audio/UI.
+//         NO carga camaras, oficina, cajas, monstruo, PCs ni cabinas.
+// false = carga completa (demo / entrega).
+// Pon false antes de mergear a la rama de entrega.
+static const bool LIGHTING_FAST_LOAD = true;
+
 // Camara: valores del repo original (commit a7354ab / main de GitHub)
 // Position (0, 0, 3), Yaw -90, Pitch 0. NO usar floorY+1.7 (escala del mapa es mayor).
 Camera camera(glm::vec3(0.0f, 0.0f, 3.0f));
@@ -1258,6 +1265,21 @@ int main() {
 
     // === PRECARGA DE PROPS EN SPLASH (feature/carga: todo listo antes de jugar) ===
     // El stream al caminar causaba freezes al cargar Assimp en el hilo principal.
+    // LIGHTING_FAST_LOAD: omite TODOS los props para iterar iluminacion con arranque rapido.
+    if (LIGHTING_FAST_LOAD)
+    {
+        progressBase += W_CAMS + W_OFFICE + W_BOXES + W_DEMON + W_COMP + W_BOOTHS;
+        if (!drawSplashFrame("Backrooms - Modo rapido (solo mapa + luces)...", progressBase))
+        {
+            AudioBgm_Shutdown();
+            glfwTerminate();
+            return 0;
+        }
+        std::cout << "[Load] LIGHTING_FAST_LOAD=1: props omitidos (camaras/oficina/cajas/entidad/PCs/cabinas).\n";
+        std::cout << "[Load] Solo nivel + colisiones + border + luces de techo. Pon LIGHTING_FAST_LOAD=false para demo completa.\n";
+    }
+    else
+    {
     if (!drawSplashFrame("Backrooms - Cargando camaras...", progressBase + W_CAMS * 0.2f)) { AudioBgm_Shutdown(); glfwTerminate(); return 0; }
     surveillanceCameraModel = std::make_unique<Model>("models/surveillance_camera/camaras_vigilancia.obj");
     {
@@ -1331,6 +1353,7 @@ int main() {
     if (!drawSplashFrame("Backrooms - Cabinas listas", progressBase)) { AudioBgm_Shutdown(); glfwTerminate(); return 0; }
     std::cout << "[Load] Cabinas: " << boothInstances.size() << "\n";
     std::cout << "[Load] Todos los props precargados (sin stream al caminar).\n";
+    } // end !LIGHTING_FAST_LOAD
 
     // --- Spawn ---
     // GitHub a7354ab: Camera(0, 0, 3), Yaw=-90, Pitch=0  -> altura Y=0 (CORRECTA a escala del mapa).
