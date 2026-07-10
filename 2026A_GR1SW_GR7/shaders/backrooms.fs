@@ -54,43 +54,42 @@ vec3 CalcSpotLight(SpotLight light, vec3 normal, vec3 fragPos, vec3 viewDir, vec
 
 void main()
 {
+    // 1.0 = panal (albedo crudo) | ~0.58 = intermedio | ~0.30 = muro lavado
+    // Un solo knob para retocar con Juan sin reventar el look.
+    const float WALL_PATTERN_STRENGTH = 0.58;
+
     vec3 albedo = vec3(texture(texture_diffuse1, TexCoords));
     vec3 norm = normalize(Normal);
 
-    // Techo: caras traseras o normales mirando hacia abajo
-    bool isCeiling = (!gl_FrontFacing) || (norm.y < -0.45);
+    // Normal de back-face: invertir PRIMERO, luego clasificar por orientacion.
+    // BUG anterior: isCeiling = !gl_FrontFacing hacia que media pared se tratara
+    // como techo (panal crudo) y la otra como muro (soft) -> "dos texturas".
     if (!gl_FrontFacing)
         norm = -norm;
-    if (isCeiling && norm.y > 0.0)
-        norm = -norm;
 
-    // Suelo: normal hacia arriba
-    bool isFloor = (!isCeiling) && (norm.y > 0.55);
-    // Paredes: criterio amplio (algunas normales del mesh no son 100% verticales)
-    bool isWall = (!isCeiling) && (!isFloor) && (abs(norm.y) < 0.72);
+    bool isCeiling = (norm.y < -0.45);
+    bool isFloor   = (norm.y > 0.55);
+    bool isWall    = (!isCeiling) && (!isFloor);
 
     // =====================================================================
-    // WALLPAPER SIN "PANAL DE ABEJA"
-    // El PNG de flechas tiene mucho contraste local; con la luz se lee como
-    // panal. Aplanamos el patron en TODAS las paredes (mismo look suave).
-    // Media del Material.001_baseColor (olivo Backrooms).
+    // WALLPAPER INTERMEDIO (todas las paredes, mismo caracter)
+    // - Conserva croma del texel (sirve Material.001 y .002)
+    // - Comprime solo la VARIACION de luminancia del patron (anti-panal)
+    // - STRENGTH unico: no triple-mix hacia un olivo fijo
     // =====================================================================
     if (isWall)
     {
-        const vec3 wallAvg = vec3(0.561, 0.524, 0.260);
-        // 1) Acercar al color medio del wallpaper (mata el golpe del patron)
-        albedo = mix(wallAvg, albedo, 0.34);
-        // 2) Aplastar contraste residual alrededor de la luminancia del texel
         float aL = max(dot(albedo, vec3(0.299, 0.587, 0.114)), 1e-4);
-        albedo = vec3(aL) + (albedo - vec3(aL)) * 0.40;
-        // 3) Un toque mas hacia el olivo medio (uniforme entre muros)
-        albedo = mix(wallAvg, albedo, 0.72);
+        vec3 chroma = albedo / aL;
+        // Mid del wallpaper Backrooms (~0.52); STRENGTH mezcla mid <-> luma real
+        float softL = mix(0.52, aL, WALL_PATTERN_STRENGTH);
+        albedo = chroma * softL;
     }
 
     vec3 viewDir = normalize(viewPos - FragPos);
 
-    // Paredes: iluminar en "blanco" y reaplicar albedo ya suavizado
-    // -> la luz solo cambia brillo; el patron ya no se re-exalta
+    // Paredes: iluminar en blanco y reaplicar albedo intermedio
+    // -> la luz solo cambia BRILLO; el caracter del patron es estable
     vec3 shadeAlbedo = isWall ? vec3(1.0) : albedo;
 
     vec3 result = CalcDirLight(dirLight, norm, viewDir, shadeAlbedo);
@@ -99,24 +98,19 @@ void main()
     if (lightsToCount > NR_POINT_LIGHTS)
         lightsToCount = NR_POINT_LIGHTS;
 
-    // Point lights aparte: luego limitamos energia (evita pared final "blanca sobrenatural"
-    // cuando 20-40 focos se suman cerca del jugador).
+    // Point lights aparte + soft-knee (evita pared final blanca por acumulacion)
     vec3 pointAccum = vec3(0.0);
     for (int i = 0; i < lightsToCount; i++)
         pointAccum += CalcPointLight(pointLights[i], norm, FragPos, viewDir, shadeAlbedo, isCeiling);
 
-    // Soft-knee: deja lit agradable pero no deja que se dispare a blanco puro
     {
         float pLuma = max(dot(pointAccum, vec3(0.299, 0.587, 0.114)), 0.0);
-        // Hasta ~0.75 se mantiene casi lineal; por encima comprime fuerte
         float knee = 0.72;
         float compress = (pLuma <= knee)
             ? pLuma
             : knee + (pLuma - knee) / (1.0 + (pLuma - knee) * 2.4);
-        // Tope blando adicional
         compress = compress / (1.0 + compress * 0.55);
         float scale = (pLuma > 1e-5) ? (compress / pLuma) : 1.0;
-        // Techo puede ser un poco mas brillante (paneles); paredes/suelo mas controlados
         if (!isCeiling)
             scale *= 0.92;
         pointAccum *= scale;
@@ -125,60 +119,47 @@ void main()
 
     result += CalcSpotLight(spotLight, norm, FragPos, viewDir, shadeAlbedo);
 
-    // Reaplicar wallpaper suavizado * brillo de la luz (sin reintroducir contraste)
+    // Wallpaper intermedio * brillo de la luz
     if (isWall)
     {
         float lightAmt = max(dot(result, vec3(0.299, 0.587, 0.114)), 0.0);
-        // Tinte de luz casi neutro (evita teñir distinto cada muro)
         result = albedo * lightAmt;
     }
 
     float distToCamera = length(viewPos - FragPos);
 
     // --- Paneles de techo: DEBEN coincidir con la iluminacion del ambiente ---
-    // Problema: el albedo blanco del mesh se sigue leyendo "encendido" al fondo del
-    // pasillo aunque paredes/suelo ya esten negros (niebla + pocas luces activas).
-    // Juan: si el fondo esta oscuro, los focos del techo tambien deben verse apagados.
     if (isCeiling)
     {
         float litAmount = length(result);
-        // Umbral mas estricto: residual de dirLight/fill no enciende paneles
         float litMask = smoothstep(0.08, 0.28, litAmount);
 
-        // Texels muy claros = panel fluorescente (vs rejilla gris del techo)
         float luma = dot(albedo, vec3(0.299, 0.587, 0.114));
         float panelMask = smoothstep(0.55, 0.82, luma);
 
-        // Visibilidad por distancia: se apagan LEJOS y con transicion LARGA/suave
-        // (antes empezaba ~32u y se sentia "pop" al caminar; ahora ~70..150u)
         float nearVis = 1.0 - smoothstep(70.0, 150.0, distToCamera);
-        // Curva un poco mas suave (menos brusco en el medio del rango)
-        nearVis = nearVis * nearVis * (3.0 - 2.0 * nearVis); // smoothstep-like ease
+        nearVis = nearVis * nearVis * (3.0 - 2.0 * nearVis);
 
-        // Solo brillan si HAY luz real cerca Y estan a distancia legible
         float glow = litMask * nearVis;
 
-        // Boost + auto-emision SOLO con glow (moderado: no blanquear techo al pegarte)
         result *= mix(1.0, 1.45, glow * panelMask);
         result += albedo * 0.32 * glow * panelMask;
 
-        // Sin glow: paneles casi negros (apagados), rejilla tambien baja
         float darkPanel = 1.0 - glow;
         result *= mix(1.0, mix(0.40, 0.035, panelMask), darkPanel);
 
-        // Extincion extra del techo: mas lejos y mas gradual que antes
         float ceilExtinct = smoothstep(85.0, 165.0, distToCamera);
         result *= (1.0 - ceilExtinct * 0.88);
     }
 
-    // Relleno minimo (paredes: mismo albedo ya suavizado)
+    // Relleno minimo (paredes: mismo albedo intermedio)
     if (!isCeiling)
     {
         float fill = isFloor ? 0.014 : 0.020;
         result += albedo * fill;
     }
 
-    // Paredes: forzar otra vez albedo suavizado * luminancia (nada de panal residual)
+    // Paredes: una sola re-estabilizacion (luz = brillo, patron = albedo intermedio)
     if (isWall)
     {
         float aL = max(dot(albedo, vec3(0.299, 0.587, 0.114)), 1e-4);
@@ -205,7 +186,6 @@ void main()
 vec3 CalcDirLight(DirLight light, vec3 normal, vec3 viewDir, vec3 albedo)
 {
     vec3 lightDir = normalize(-light.direction);
-    // Half-Lambert: suaviza bordes duros en paredes (menos triangulos negros)
     float ndotl = dot(normal, lightDir);
     float diff = ndotl * 0.5 + 0.5;
     diff = diff * diff;
@@ -226,15 +206,15 @@ vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, v
     vec3 lightDir = toLight / max(distance, 1e-4);
     float ndotl = dot(normal, lightDir);
 
-    bool isWall = (!isCeiling) && (abs(normal.y) < 0.72);
+    // Misma clasificacion que main() (sin gl_FrontFacing)
     bool isFloorSurf = (!isCeiling) && (normal.y > 0.55);
+    bool isWall = (!isCeiling) && (!isFloorSurf);
 
     float diff;
-    float shape = 1.0; // 1 = forma neutra; en paredes baja en el borde del charco circular
+    float shape = 1.0;
 
     if (isCeiling || normal.y < -0.35)
     {
-        // Techos: wrap estable (paneles legibles sin invadir dark vecino)
         float wrap = max(ndotl, 0.0) * 0.40 + 0.60;
         float ceilDiff = wrap * 0.55;
         if (light.position.y <= fragPos.y + 0.75)
@@ -245,41 +225,25 @@ vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, v
     }
     else if (isWall)
     {
-        // ============================================================
-        // PAREDES: charcos REDONDOS (no triangulos / cuñas de Lambert)
-        //
-        // Causa del triangulo: N·L de una luz de TECHO en una pared
-        // vertical genera isolineas diagonales. Se multiplica por la
-        // atenuacion y se lee como "triangulo negro".
-        //
-        // Fix geometrico: proyectar la luz sobre el plano de la pared y
-        // usar distancia RADIAL en ese plano (isolineas circulares).
-        // El N·L solo aporta un facing muy suave (casi isotropico).
-        // ============================================================
-        float planeOff = abs(dot(toLight, normal));           // luz -> plano pared
+        // Charcos redondos en el plano de la pared (no triangulos de Lambert)
+        float planeOff = abs(dot(toLight, normal));
         vec3 onPlane = toLight - normal * dot(toLight, normal);
-        float radial = length(onPlane);                       // radio en la pared
+        float radial = length(onPlane);
 
-        // Radio blando del charco (crece un poco si la luz esta lejos del muro)
         float sigma = 5.2 + planeOff * 0.42;
-        // Gauss suave: centro brillante, borde redondo (no cuchilla)
         float circle = exp(-(radial * radial) / (2.0 * sigma * sigma));
-        // Cola suave (1 cerca del centro, 0 lejos) — evita bordes duros al sumar varias luces
         float outer = 1.0 - smoothstep(sigma * 0.9, sigma * 2.4, radial);
 
         shape = max(circle, outer * 0.40);
         shape = clamp(shape, 0.0, 1.0);
 
-        // Facing suave (no triangular) pero sin ser casi flat (eso sumaba blanco)
         float facing = 0.55 + 0.45 * max(ndotl, 0.0);
         diff = facing;
     }
     else if (isFloorSurf)
     {
-        // Suelo: half-Lambert suave (menos critico que paredes)
         float hl = ndotl * 0.5 + 0.5;
         diff = hl * hl;
-        // leve redondeo radial desde la proyeccion vertical de la luz
         float horiz = length(vec2(toLight.x, toLight.z));
         float floorCircle = exp(-(horiz * horiz) / (2.0 * 7.5 * 7.5));
         shape = mix(0.55, 1.0, floorCircle);
@@ -293,30 +257,24 @@ vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, v
     vec3 reflectDir = reflect(-lightDir, normal);
     float spec = pow(max(dot(viewDir, reflectDir), 0.0), shininess);
 
-    // Atenuacion fisica (params CPU). En paredes suavizamos un poco el exponente
-    // para que mande la forma circular del plano, no el corte quadratico.
     float attenPhys = 1.0 / (light.constant + light.linear * distance
                            + light.quadratic * (distance * distance));
     float attenuation = isWall ? pow(max(attenPhys, 1e-6), 0.82) : attenPhys;
 
-    // Ambient/diff con mascara circular en paredes; ambient un poco mas bajo en muro
-    // (muchas luces sumando ambient isotropico era la causa del blanco en pared final)
     float ambShape = isWall ? mix(0.35, 0.85, shape) : 1.0;
     float difShape = isWall ? shape : shape;
 
     vec3 ambient = light.ambient * albedo * attenuation * ambShape;
     vec3 diffuse = light.diffuse * diff * albedo * attenuation * difShape;
-    // En paredes (albedo blanco de shade) el specular no aporta "panal"; igual lo bajamos
-    // para no crear brillos que marquen el patron de flechas.
+    // Specular bajo en paredes: no remarcar flechas del wallpaper
     vec3 specularValue = use_specular_map ? vec3(texture(texture_specular1, TexCoords)) : vec3(0.1);
-    float specMul = isWall ? 0.08 : 1.0;
+    float specMul = isWall ? 0.06 : 1.0;
     vec3 specular = light.specular * spec * specularValue * attenuation * difShape * specMul;
     return (ambient + diffuse + specular);
 }
 
 vec3 CalcSpotLight(SpotLight light, vec3 normal, vec3 fragPos, vec3 viewDir, vec3 albedo)
 {
-    // Direccion del fragmento visto DESDE la linterna (eje del cono)
     vec3 toFrag = fragPos - light.position;
     float distance = length(toFrag);
     if (distance < 1e-4)
@@ -325,29 +283,22 @@ vec3 CalcSpotLight(SpotLight light, vec3 normal, vec3 fragPos, vec3 viewDir, vec
     vec3 spotDir = normalize(light.direction);
     vec3 rayDir = toFrag / distance;
 
-    // Angulo del cono: esto debe dominar el "circulo" (sigue la mirada)
     float theta = dot(rayDir, spotDir);
     float epsilon = light.cutOff - light.outerCutOff;
     float intensity = clamp((theta - light.outerCutOff) / max(epsilon, 1e-4), 0.0, 1.0);
-    // Curva mas marcada en el centro para que el circulo interior se note al mirar
     intensity = intensity * intensity;
 
-    // Si esta fuera del cono exterior, cero
     if (intensity <= 0.0)
         return vec3(0.0);
 
-    // Iluminacion de superficie (desde frag hacia la luz)
     vec3 lightDir = -rayDir;
     float ndotl = max(dot(normal, lightDir), 0.0);
-    // Un poco de wrap para no dejar agujeros negros en paredes de frente
     float diff = ndotl * 0.75 + 0.25;
 
     vec3 reflectDir = reflect(-lightDir, normal);
     float spec = pow(max(dot(viewDir, reflectDir), 0.0), shininess);
 
-    // Atenuacion por distancia: mas suave para que el angulo mande sobre el "punto mas cercano a la camara"
     float attenuation = 1.0 / (light.constant + light.linear * distance + light.quadratic * (distance * distance));
-    // Refuerzo angular extra: el hotspot sigue el centro del cono, no el pie de la normal a la pared
     float core = smoothstep(light.outerCutOff, light.cutOff, theta);
     core = core * core;
 
