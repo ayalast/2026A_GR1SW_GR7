@@ -92,20 +92,19 @@ void main()
         float luma = dot(albedo, vec3(0.299, 0.587, 0.114));
         float panelMask = smoothstep(0.55, 0.82, luma);
 
-        // Boost + auto-emision SOLO en paneles de zonas lit
-        result *= mix(1.0, 1.55, litMask * panelMask);
-        result += albedo * 0.38 * litMask * panelMask;
+        // Boost + auto-emision SOLO en paneles de zonas lit (mapa se siente mas claro con luces)
+        result *= mix(1.0, 1.72, litMask * panelMask);
+        result += albedo * 0.48 * litMask * panelMask;
 
         // En dark: paneles blancos se apagan (gris humo), rejilla un poco menos
         float darkPanel = (1.0 - litMask);
         result *= mix(1.0, mix(0.55, 0.12, panelMask), darkPanel);
     }
 
-    // Relleno muy suave en paredes/suelo para evitar triangulos negros duros
-    // (no elimina el contraste lit/dark; solo evita negro de video)
+    // Relleno minimo global (NO sube dark zones; el brillo lit viene de point lights ON)
     if (!isCeiling)
     {
-        float fill = isFloor ? 0.018 : 0.028;
+        float fill = isFloor ? 0.014 : 0.020;
         result += albedo * fill;
     }
 
@@ -116,9 +115,11 @@ void main()
     float fogFactor = smoothstep(fogStart, fogEnd, distToCamera);
     result = mix(result, vec3(0.0), fogFactor);
 
-    // Evitar saturacion
-    result = min(result, vec3(1.05));
-    result = result / (result + vec3(0.35)) * 1.15;
+    // Tone map: por luminancia (mantiene tono del wallpaper) y un poco mas abierto
+    // para que zonas lit se lean claras sin "quemar" el color.
+    float lumaIn = max(dot(result, vec3(0.299, 0.587, 0.114)), 1e-5);
+    float mapped = (lumaIn / (lumaIn + 0.48)) * 1.42;
+    result = result * (mapped / lumaIn);
     result = clamp(result, 0.0, 1.0);
 
     FragColor = vec4(result, 1.0);
@@ -143,36 +144,93 @@ vec3 CalcDirLight(DirLight light, vec3 normal, vec3 viewDir, vec3 albedo)
 
 vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, vec3 albedo, bool isCeiling)
 {
-    vec3 lightDir = normalize(light.position - fragPos);
+    vec3 toLight = light.position - fragPos;
+    float distance = length(toLight);
+    vec3 lightDir = toLight / max(distance, 1e-4);
     float ndotl = dot(normal, lightDir);
 
-    // Paredes: half-Lambert para penumbra natural
-    float diff = ndotl * 0.5 + 0.5;
-    diff = diff * diff;
+    bool isWall = (!isCeiling) && (abs(normal.y) < 0.45);
+    bool isFloorSurf = (!isCeiling) && (normal.y > 0.55);
 
-    // Techos: wrap moderado (no tan agresivo como antes: menos techo blanco en dark vecino)
+    float diff;
+    float shape = 1.0; // 1 = forma neutra; en paredes baja en el borde del charco circular
+
     if (isCeiling || normal.y < -0.35)
     {
+        // Techos: wrap estable (paneles legibles sin invadir dark vecino)
         float wrap = max(ndotl, 0.0) * 0.40 + 0.60;
         float ceilDiff = wrap * 0.55;
         if (light.position.y <= fragPos.y + 0.75)
             ceilDiff = max(ceilDiff, 0.48);
-        diff = max(diff * 0.35, ceilDiff);
+        float hl = ndotl * 0.5 + 0.5;
+        hl = hl * hl;
+        diff = max(hl * 0.35, ceilDiff);
+    }
+    else if (isWall)
+    {
+        // ============================================================
+        // PAREDES: charcos REDONDOS (no triangulos / cuñas de Lambert)
+        //
+        // Causa del triangulo: N·L de una luz de TECHO en una pared
+        // vertical genera isolineas diagonales. Se multiplica por la
+        // atenuacion y se lee como "triangulo negro".
+        //
+        // Fix geometrico: proyectar la luz sobre el plano de la pared y
+        // usar distancia RADIAL en ese plano (isolineas circulares).
+        // El N·L solo aporta un facing muy suave (casi isotropico).
+        // ============================================================
+        float planeOff = abs(dot(toLight, normal));           // luz -> plano pared
+        vec3 onPlane = toLight - normal * dot(toLight, normal);
+        float radial = length(onPlane);                       // radio en la pared
+
+        // Radio blando del charco (crece un poco si la luz esta lejos del muro)
+        float sigma = 5.2 + planeOff * 0.42;
+        // Gauss suave: centro brillante, borde redondo (no cuchilla)
+        float circle = exp(-(radial * radial) / (2.0 * sigma * sigma));
+        // Cola suave (1 cerca del centro, 0 lejos) — evita bordes duros al sumar varias luces
+        float outer = 1.0 - smoothstep(sigma * 0.9, sigma * 2.4, radial);
+
+        shape = max(circle, outer * 0.40);
+        shape = clamp(shape, 0.0, 1.0);
+
+        // Facing casi plano: sin esto vuelve el triangulo de Lambert
+        float facing = 0.78 + 0.22 * max(ndotl, 0.0);
+        diff = facing;
+    }
+    else if (isFloorSurf)
+    {
+        // Suelo: half-Lambert suave (menos critico que paredes)
+        float hl = ndotl * 0.5 + 0.5;
+        diff = hl * hl;
+        // leve redondeo radial desde la proyeccion vertical de la luz
+        float horiz = length(vec2(toLight.x, toLight.z));
+        float floorCircle = exp(-(horiz * horiz) / (2.0 * 7.5 * 7.5));
+        shape = mix(0.55, 1.0, floorCircle);
+    }
+    else
+    {
+        float hl = ndotl * 0.5 + 0.5;
+        diff = hl * hl;
     }
 
     vec3 reflectDir = reflect(-lightDir, normal);
     float spec = pow(max(dot(viewDir, reflectDir), 0.0), shininess);
-    float distance = length(light.position - fragPos);
-    // Atenuacion un poco mas suave que antes (bordes de charco menos cortantes)
-    float attenuation = 1.0 / (light.constant + light.linear * distance + light.quadratic * (distance * distance));
 
-    vec3 ambient = light.ambient * albedo;
-    vec3 diffuse = light.diffuse * diff * albedo;
+    // Atenuacion fisica (params CPU). En paredes suavizamos un poco el exponente
+    // para que mande la forma circular del plano, no el corte quadratico.
+    float attenPhys = 1.0 / (light.constant + light.linear * distance
+                           + light.quadratic * (distance * distance));
+    float attenuation = isWall ? pow(max(attenPhys, 1e-6), 0.82) : attenPhys;
+
+    // Ambient de la luz: isotropico + misma mascara circular en paredes
+    // (rellena el charco sin crear cuñas; solo existe si la luz esta ON cerca)
+    float ambShape = isWall ? mix(0.55, 1.0, shape) : 1.0;
+    float difShape = isWall ? shape : shape;
+
+    vec3 ambient = light.ambient * albedo * attenuation * ambShape;
+    vec3 diffuse = light.diffuse * diff * albedo * attenuation * difShape;
     vec3 specularValue = use_specular_map ? vec3(texture(texture_specular1, TexCoords)) : vec3(0.1);
-    vec3 specular = light.specular * spec * specularValue;
-    ambient *= attenuation;
-    diffuse *= attenuation;
-    specular *= attenuation;
+    vec3 specular = light.specular * spec * specularValue * attenuation * difShape;
     return (ambient + diffuse + specular);
 }
 

@@ -1646,9 +1646,9 @@ int main() {
         backroomsShader->setFloat("shininess", 30.0f);
         backroomsShader->setVec3("dirLight.direction", glm::vec3(-0.2f, -1.0f, -0.3f));
 
-        // Relleno minimo (evita negro de video / triangulos duros) sin matar el contraste dark
-        backroomsShader->setVec3("dirLight.ambient", glm::vec3(0.012f, 0.011f, 0.009f));
-        backroomsShader->setVec3("dirLight.diffuse", glm::vec3(0.03f, 0.028f, 0.024f));
+        // Relleno global muy bajo: dark zones se quedan oscuras; el brillo lo dan point lights ON
+        backroomsShader->setVec3("dirLight.ambient", glm::vec3(0.010f, 0.009f, 0.008f));
+        backroomsShader->setVec3("dirLight.diffuse", glm::vec3(0.028f, 0.026f, 0.022f));
         backroomsShader->setVec3("dirLight.specular", glm::vec3(0.04f, 0.04f, 0.035f));
         int lightIndex = 0;
 
@@ -1671,10 +1671,10 @@ int main() {
             size_t i = nearLightIndices[si];
             std::string base = "pointLights[" + std::to_string(lightIndex) + "].";
             backroomsShader->setVec3(base + "position", ceilingLights[i].position);
-            // Atenuacion mas suave: penumbra natural, menos borde triangular
+            // Atenuacion suave (charcos redondos en shader de paredes)
             backroomsShader->setFloat(base + "constant", 1.0f);
-            backroomsShader->setFloat(base + "linear", 0.055f);
-            backroomsShader->setFloat(base + "quadratic", 0.0075f);
+            backroomsShader->setFloat(base + "linear", 0.038f);
+            backroomsShader->setFloat(base + "quadratic", 0.0042f);
 
             float minDistance = 1e9f;
             for (const Instance& demon : demonInstances)
@@ -1687,11 +1687,12 @@ int main() {
             if (minDistance < 15.0f)
                 monsterFactor = glm::clamp((minDistance - 4.0f) / 11.0f, 0.12f, 1.0f);
 
-            glm::vec3 baseColor(0.95f, 0.92f, 0.84f);
-            glm::vec3 diffuse = baseColor * 0.34f * monsterFactor;
-            glm::vec3 specular = baseColor * 0.07f * monsterFactor;
-            // Ambient local suave: rellena un poco la zona lit sin invadir dark lejanas
-            glm::vec3 ambient = baseColor * 0.012f * monsterFactor;
+            // Brillo LIT alto: solo luces isOn llegan aqui -> dark zones no suben
+            glm::vec3 baseColor(0.96f, 0.93f, 0.86f);
+            glm::vec3 diffuse = baseColor * 0.58f * monsterFactor;   // era 0.34
+            glm::vec3 specular = baseColor * 0.09f * monsterFactor;
+            // Ambient local generoso: rellena charcos redondos sin N·L triangular
+            glm::vec3 ambient = baseColor * 0.055f * monsterFactor; // era 0.012
 
             float distToCam = glm::distance(camera.Position, ceilingLights[i].position);
             float distanceFade = 1.0f - glm::clamp((distToCam - 44.0f) / 12.0f, 0.0f, 1.0f);
