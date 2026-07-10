@@ -1672,10 +1672,10 @@ int main() {
             size_t i = nearLightIndices[si];
             std::string base = "pointLights[" + std::to_string(lightIndex) + "].";
             backroomsShader->setVec3(base + "position", ceilingLights[i].position);
-            // Atenuacion suave (charcos redondos en shader de paredes)
+            // Atenuacion: suave pero no tan "infinita" (evita acumular blanco al final del pasillo)
             backroomsShader->setFloat(base + "constant", 1.0f);
-            backroomsShader->setFloat(base + "linear", 0.038f);
-            backroomsShader->setFloat(base + "quadratic", 0.0042f);
+            backroomsShader->setFloat(base + "linear", 0.048f);
+            backroomsShader->setFloat(base + "quadratic", 0.0055f);
 
             float minDistance = 1e9f;
             for (const Instance& demon : demonInstances)
@@ -1688,12 +1688,12 @@ int main() {
             if (minDistance < 15.0f)
                 monsterFactor = glm::clamp((minDistance - 4.0f) / 11.0f, 0.12f, 1.0f);
 
-            // Brillo LIT alto: solo luces isOn llegan aqui -> dark zones no suben
+            // Lit agradable; el soft-knee del shader evita el flash blanco al acercarte
             glm::vec3 baseColor(0.96f, 0.93f, 0.86f);
-            glm::vec3 diffuse = baseColor * 0.58f * monsterFactor;   // era 0.34
-            glm::vec3 specular = baseColor * 0.09f * monsterFactor;
-            // Ambient local generoso: rellena charcos redondos sin N·L triangular
-            glm::vec3 ambient = baseColor * 0.055f * monsterFactor; // era 0.012
+            glm::vec3 diffuse = baseColor * 0.46f * monsterFactor;
+            glm::vec3 specular = baseColor * 0.07f * monsterFactor;
+            // Ambient moderado (0.055 * 40 luces reventaba paredes)
+            glm::vec3 ambient = baseColor * 0.028f * monsterFactor;
 
             // Fade suave y LEJOS (antes 44-56u se notaba al caminar)
             float distToCam = glm::distance(camera.Position, ceilingLights[i].position);

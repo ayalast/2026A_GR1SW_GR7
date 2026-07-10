@@ -75,8 +75,29 @@ void main()
     if (lightsToCount > NR_POINT_LIGHTS)
         lightsToCount = NR_POINT_LIGHTS;
 
+    // Point lights aparte: luego limitamos energia (evita pared final "blanca sobrenatural"
+    // cuando 20-40 focos se suman cerca del jugador).
+    vec3 pointAccum = vec3(0.0);
     for (int i = 0; i < lightsToCount; i++)
-        result += CalcPointLight(pointLights[i], norm, FragPos, viewDir, albedo, isCeiling);
+        pointAccum += CalcPointLight(pointLights[i], norm, FragPos, viewDir, albedo, isCeiling);
+
+    // Soft-knee: deja lit agradable pero no deja que se dispare a blanco puro
+    {
+        float pLuma = max(dot(pointAccum, vec3(0.299, 0.587, 0.114)), 0.0);
+        // Hasta ~0.75 se mantiene casi lineal; por encima comprime fuerte
+        float knee = 0.72;
+        float compress = (pLuma <= knee)
+            ? pLuma
+            : knee + (pLuma - knee) / (1.0 + (pLuma - knee) * 2.4);
+        // Tope blando adicional
+        compress = compress / (1.0 + compress * 0.55);
+        float scale = (pLuma > 1e-5) ? (compress / pLuma) : 1.0;
+        // Techo puede ser un poco mas brillante (paneles); paredes/suelo mas controlados
+        if (!isCeiling)
+            scale *= 0.92;
+        pointAccum *= scale;
+    }
+    result += pointAccum;
 
     result += CalcSpotLight(spotLight, norm, FragPos, viewDir, albedo);
 
@@ -105,9 +126,9 @@ void main()
         // Solo brillan si HAY luz real cerca Y estan a distancia legible
         float glow = litMask * nearVis;
 
-        // Boost + auto-emision SOLO con glow (zonas lit cercanas)
-        result *= mix(1.0, 1.72, glow * panelMask);
-        result += albedo * 0.48 * glow * panelMask;
+        // Boost + auto-emision SOLO con glow (moderado: no blanquear techo al pegarte)
+        result *= mix(1.0, 1.45, glow * panelMask);
+        result += albedo * 0.32 * glow * panelMask;
 
         // Sin glow: paneles casi negros (apagados), rejilla tambien baja
         float darkPanel = 1.0 - glow;
@@ -131,10 +152,11 @@ void main()
     float fogFactor = smoothstep(fogStart, fogEnd, distToCamera);
     result = mix(result, vec3(0.0), fogFactor);
 
-    // Tone map: por luminancia (mantiene tono del wallpaper) y un poco mas abierto
-    // para que zonas lit se lean claras sin "quemar" el color.
+    // Tone map por luminancia: midtones legibles, highlights NO se van a blanco puro
     float lumaIn = max(dot(result, vec3(0.299, 0.587, 0.114)), 1e-5);
-    float mapped = (lumaIn / (lumaIn + 0.48)) * 1.42;
+    float mapped = (lumaIn / (lumaIn + 0.62)) * 1.22;
+    // Tope suave de blancos (evita "flash" al pegarte a la pared final)
+    mapped = min(mapped, 0.92 + mapped * 0.06);
     result = result * (mapped / lumaIn);
     result = clamp(result, 0.0, 1.0);
 
@@ -209,8 +231,8 @@ vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, v
         shape = max(circle, outer * 0.40);
         shape = clamp(shape, 0.0, 1.0);
 
-        // Facing casi plano: sin esto vuelve el triangulo de Lambert
-        float facing = 0.78 + 0.22 * max(ndotl, 0.0);
+        // Facing suave (no triangular) pero sin ser casi flat (eso sumaba blanco)
+        float facing = 0.55 + 0.45 * max(ndotl, 0.0);
         diff = facing;
     }
     else if (isFloorSurf)
@@ -238,9 +260,9 @@ vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, v
                            + light.quadratic * (distance * distance));
     float attenuation = isWall ? pow(max(attenPhys, 1e-6), 0.82) : attenPhys;
 
-    // Ambient de la luz: isotropico + misma mascara circular en paredes
-    // (rellena el charco sin crear cuñas; solo existe si la luz esta ON cerca)
-    float ambShape = isWall ? mix(0.55, 1.0, shape) : 1.0;
+    // Ambient/diff con mascara circular en paredes; ambient un poco mas bajo en muro
+    // (muchas luces sumando ambient isotropico era la causa del blanco en pared final)
+    float ambShape = isWall ? mix(0.35, 0.85, shape) : 1.0;
     float difShape = isWall ? shape : shape;
 
     vec3 ambient = light.ambient * albedo * attenuation * ambShape;
