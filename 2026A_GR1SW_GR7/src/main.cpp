@@ -1585,10 +1585,10 @@ int main() {
             size_t i = nearLightIndices[si];
             std::string base = "pointLights[" + std::to_string(lightIndex) + "].";
             backroomsShader->setVec3(base + "position", ceilingLights[i].position);
-            // Atenuacion mas suave: penumbra natural, menos borde triangular
+            // Atenuacion suave + falloff radial en shader -> charcos redondos en paredes
             backroomsShader->setFloat(base + "constant", 1.0f);
-            backroomsShader->setFloat(base + "linear", 0.055f);
-            backroomsShader->setFloat(base + "quadratic", 0.0075f);
+            backroomsShader->setFloat(base + "linear", 0.042f);
+            backroomsShader->setFloat(base + "quadratic", 0.0048f);
 
             float minDistance = 1e9f;
             for (const Instance& demon : demonInstances)
