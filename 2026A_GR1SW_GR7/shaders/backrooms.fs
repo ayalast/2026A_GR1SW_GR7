@@ -66,14 +66,31 @@ void main()
 
     // Suelo: normal hacia arriba
     bool isFloor = (!isCeiling) && (norm.y > 0.55);
-    // Paredes verticales (wallpaper): aqui el bug de "panal vs suave"
-    bool isWall = (!isCeiling) && (!isFloor) && (abs(norm.y) < 0.45);
+    // Paredes: criterio amplio (algunas normales del mesh no son 100% verticales)
+    bool isWall = (!isCeiling) && (!isFloor) && (abs(norm.y) < 0.72);
+
+    // =====================================================================
+    // WALLPAPER SIN "PANAL DE ABEJA"
+    // El PNG de flechas tiene mucho contraste local; con la luz se lee como
+    // panal. Aplanamos el patron en TODAS las paredes (mismo look suave).
+    // Media del Material.001_baseColor (olivo Backrooms).
+    // =====================================================================
+    if (isWall)
+    {
+        const vec3 wallAvg = vec3(0.561, 0.524, 0.260);
+        // 1) Acercar al color medio del wallpaper (mata el golpe del patron)
+        albedo = mix(wallAvg, albedo, 0.34);
+        // 2) Aplastar contraste residual alrededor de la luminancia del texel
+        float aL = max(dot(albedo, vec3(0.299, 0.587, 0.114)), 1e-4);
+        albedo = vec3(aL) + (albedo - vec3(aL)) * 0.40;
+        // 3) Un toque mas hacia el olivo medio (uniforme entre muros)
+        albedo = mix(wallAvg, albedo, 0.72);
+    }
 
     vec3 viewDir = normalize(viewPos - FragPos);
 
-    // En PAREDES la iluminacion se calcula con albedo blanco y al final se
-    // multiplica por el wallpaper. Asi la luz solo cambia BRILLO, no el
-    // contraste del patron (evita un muro "panal" y el de al lado "suave").
+    // Paredes: iluminar en "blanco" y reaplicar albedo ya suavizado
+    // -> la luz solo cambia brillo; el patron ya no se re-exalta
     vec3 shadeAlbedo = isWall ? vec3(1.0) : albedo;
 
     vec3 result = CalcDirLight(dirLight, norm, viewDir, shadeAlbedo);
@@ -108,15 +125,12 @@ void main()
 
     result += CalcSpotLight(spotLight, norm, FragPos, viewDir, shadeAlbedo);
 
-    // Wallpaper estable: result es "cuanta luz hay"; el patron = albedo del muro
+    // Reaplicar wallpaper suavizado * brillo de la luz (sin reintroducir contraste)
     if (isWall)
     {
         float lightAmt = max(dot(result, vec3(0.299, 0.587, 0.114)), 0.0);
-        // Ligerisimo tinte de la luz (calido fluorescentes) sin reventar contraste
-        vec3 lightTint = result / max(lightAmt, 1e-4);
-        lightTint = mix(vec3(1.0), lightTint, 0.12);
-        lightTint = clamp(lightTint, 0.85, 1.15);
-        result = albedo * lightAmt * lightTint;
+        // Tinte de luz casi neutro (evita teñir distinto cada muro)
+        result = albedo * lightAmt;
     }
 
     float distToCamera = length(viewPos - FragPos);
@@ -157,16 +171,14 @@ void main()
         result *= (1.0 - ceilExtinct * 0.88);
     }
 
-    // Relleno minimo global (NO sube dark zones; el brillo lit viene de point lights ON)
+    // Relleno minimo (paredes: mismo albedo ya suavizado)
     if (!isCeiling)
     {
         float fill = isFloor ? 0.014 : 0.020;
         result += albedo * fill;
-        // En paredes el fill tambien debe respetar el contraste del albedo
-        // (ya esta como albedo * fill; OK)
     }
 
-    // Segunda estabilizacion por si fill/otras sumas alteran el ratio (solo paredes)
+    // Paredes: forzar otra vez albedo suavizado * luminancia (nada de panal residual)
     if (isWall)
     {
         float aL = max(dot(albedo, vec3(0.299, 0.587, 0.114)), 1e-4);
@@ -174,16 +186,15 @@ void main()
         result = albedo * (rL / aL);
     }
 
-    // Niebla a distancia: un poco mas lejos para alinear con paneles (transicion suave)
+    // Niebla a distancia
     float fogStart = 75.0;
     float fogEnd = 165.0;
     float fogFactor = smoothstep(fogStart, fogEnd, distToCamera);
     result = mix(result, vec3(0.0), fogFactor);
 
-    // Tone map SOLO por luminancia (mantiene el contraste relativo del wallpaper)
+    // Tone map por luminancia (no por canal: no reintroduce panal)
     float lumaIn = max(dot(result, vec3(0.299, 0.587, 0.114)), 1e-5);
     float mapped = (lumaIn / (lumaIn + 0.62)) * 1.22;
-    // Tope suave de blancos (evita "flash" al pegarte a la pared final)
     mapped = min(mapped, 0.92 + mapped * 0.06);
     result = result * (mapped / lumaIn);
     result = clamp(result, 0.0, 1.0);
@@ -215,7 +226,7 @@ vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, v
     vec3 lightDir = toLight / max(distance, 1e-4);
     float ndotl = dot(normal, lightDir);
 
-    bool isWall = (!isCeiling) && (abs(normal.y) < 0.45);
+    bool isWall = (!isCeiling) && (abs(normal.y) < 0.72);
     bool isFloorSurf = (!isCeiling) && (normal.y > 0.55);
 
     float diff;
@@ -295,8 +306,11 @@ vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, v
 
     vec3 ambient = light.ambient * albedo * attenuation * ambShape;
     vec3 diffuse = light.diffuse * diff * albedo * attenuation * difShape;
+    // En paredes (albedo blanco de shade) el specular no aporta "panal"; igual lo bajamos
+    // para no crear brillos que marquen el patron de flechas.
     vec3 specularValue = use_specular_map ? vec3(texture(texture_specular1, TexCoords)) : vec3(0.1);
-    vec3 specular = light.specular * spec * specularValue * attenuation * difShape;
+    float specMul = isWall ? 0.08 : 1.0;
+    vec3 specular = light.specular * spec * specularValue * attenuation * difShape * specMul;
     return (ambient + diffuse + specular);
 }
 
