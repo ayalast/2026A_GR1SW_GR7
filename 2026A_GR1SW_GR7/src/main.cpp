@@ -63,11 +63,11 @@ static const float STREAM_SHADOW_RADIUS = 32.0f; // sombras solo cerca
 static const float STREAM_LIGHT_RADIUS  = 52.0f; // point lights del techo relevantes
 static const int   STREAM_MAX_POINT_LIGHTS = 36;
 
-// --- Iteracion de iluminacion (arranque rapido) ---
-// true  = solo mapa (paredes/techo/suelo) + colisiones + border + luces + audio/UI.
-//         NO carga camaras, oficina, cajas, monstruo, PCs ni cabinas.
+// --- Iteracion de iluminacion (arranque SUPER rapido) ---
+// true  = solo mapa visual + colisiones + luces. Sin props, border, anclas de pared,
+//         busqueda de spawn, settle de 2s, ni menu de inicio (entra directo al juego).
 // false = carga completa (demo / entrega).
-// Pon false antes de mergear a la rama de entrega.
+// Rama de trabajo: feature/iluminacion-rapida
 static const bool LIGHTING_FAST_LOAD = true;
 
 // Camara: valores del repo original (commit a7354ab / main de GitHub)
@@ -1184,28 +1184,38 @@ int main() {
     roomWorldBounds = { roomLocalBounds.min + backroomsPos, roomLocalBounds.max + backroomsPos };
     roomCenter = (roomWorldBounds.min + roomWorldBounds.max) * 0.5f;
     floorY = roomWorldBounds.min.y;
-    wallAnchors = collectWallAnchors(*backroomsCollisionsModel, backroomsPos);
+    // Anclas de pared solo hacen falta para colocar camaras (props) -> omitir en modo rapido
+    if (!LIGHTING_FAST_LOAD)
+        wallAnchors = collectWallAnchors(*backroomsCollisionsModel, backroomsPos);
     colManager.addStaticBox(*backroomsCollisionsModel, backroomsPos);
     progressBase += W_COLLISION;
     if (!drawSplashFrame("Backrooms - Colisiones listas", progressBase)) { glfwTerminate(); return 0; }
     std::cout << "[Load] Colisiones OK (meshes " << backroomsCollisionsModel->meshes.size() << ")\n";
 
-    // --- ETAPA 3: nivel visual (suele ser la mas pesada) ---
+    // --- ETAPA 3: nivel visual (suele ser la mas pesada; necesario para ver iluminacion) ---
     if (!drawSplashFrame("Backrooms - Cargando nivel (Backrooms)...", progressBase + W_LEVEL * 0.15f)) { glfwTerminate(); return 0; }
     backroomsModel = std::make_unique<Model>("models/backrooms_level_0/backrooms.obj");
     progressBase += W_LEVEL;
     if (!drawSplashFrame("Backrooms - Nivel listo", progressBase)) { glfwTerminate(); return 0; }
     std::cout << "[Load] Nivel visual OK\n";
 
-    // --- ETAPA 4: border ---
-    if (!drawSplashFrame("Backrooms - Cargando limites del mapa...", progressBase + W_BORDER * 0.2f)) { glfwTerminate(); return 0; }
-    border = std::make_unique<Model>("models/border/border.obj");
-    colManager.addStaticBox(*border, backroomsPos);
-    progressBase += W_BORDER;
-    if (!drawSplashFrame("Backrooms - Limites listos", progressBase)) { glfwTerminate(); return 0; }
-    std::cout << "[Load] Border OK\n";
+    // --- ETAPA 4: border (omitido en modo rapido: no aporta a iluminacion) ---
+    if (LIGHTING_FAST_LOAD)
+    {
+        progressBase += W_BORDER;
+        std::cout << "[Load] LIGHTING_FAST_LOAD: border omitido\n";
+    }
+    else
+    {
+        if (!drawSplashFrame("Backrooms - Cargando limites del mapa...", progressBase + W_BORDER * 0.2f)) { glfwTerminate(); return 0; }
+        border = std::make_unique<Model>("models/border/border.obj");
+        colManager.addStaticBox(*border, backroomsPos);
+        progressBase += W_BORDER;
+        if (!drawSplashFrame("Backrooms - Limites listos", progressBase)) { glfwTerminate(); return 0; }
+        std::cout << "[Load] Border OK\n";
+    }
 
-    // --- ETAPA 5: luces de techo (CPU pesada: miles de luces) ---
+    // --- ETAPA 5: luces de techo (rejilla CPU, no lee el mesh) ---
     if (!drawSplashFrame("Backrooms - Preparando luces...", progressBase + W_LIGHTS * 0.1f)) { glfwTerminate(); return 0; }
     std::vector<CeilingLight> ceilingLights;
     findCeilingLights(*backroomsModel, backroomsPos, ceilingLights);
@@ -1213,12 +1223,19 @@ int main() {
     if (!drawSplashFrame("Backrooms - Luces listas", progressBase)) { glfwTerminate(); return 0; }
     std::cout << "[Load] Luces de techo: " << ceilingLights.size() << "\n";
 
-    // --- ETAPA 6: audio ---
+    // --- ETAPA 6: audio (en modo rapido solo init SFX; sin musica de carga) ---
     if (!drawSplashFrame("Backrooms - Cargando audio...", progressBase + W_AUDIO * 0.3f)) { glfwTerminate(); return 0; }
     if (AudioBgm_Init())
     {
-        if (!AudioBgm_PlayLoop("sounds/S1.mp3", BGM_DISTANT_VOLUME))
-            std::cout << "[Audio] Continuando sin BGM.\n";
+        if (!LIGHTING_FAST_LOAD)
+        {
+            if (!AudioBgm_PlayLoop("sounds/S1.mp3", BGM_DISTANT_VOLUME))
+                std::cout << "[Audio] Continuando sin BGM.\n";
+        }
+        else
+        {
+            std::cout << "[Load] LIGHTING_FAST_LOAD: BGM omitido (SFX linterna/pasos siguen disponibles)\n";
+        }
     }
     progressBase += W_AUDIO;
     if (!drawSplashFrame("Backrooms - Audio listo", progressBase)) { AudioBgm_Shutdown(); glfwTerminate(); return 0; }
@@ -1276,7 +1293,7 @@ int main() {
             return 0;
         }
         std::cout << "[Load] LIGHTING_FAST_LOAD=1: props omitidos (camaras/oficina/cajas/entidad/PCs/cabinas).\n";
-        std::cout << "[Load] Solo nivel + colisiones + border + luces de techo. Pon LIGHTING_FAST_LOAD=false para demo completa.\n";
+        std::cout << "[Load] Solo nivel + colisiones + luces. Sin border/props/BGM/menu. LIGHTING_FAST_LOAD=false = demo completa.\n";
     }
     else
     {
@@ -1359,6 +1376,18 @@ int main() {
     // GitHub a7354ab: Camera(0, 0, 3), Yaw=-90, Pitch=0  -> altura Y=0 (CORRECTA a escala del mapa).
     // Eso a menudo mira de frente a una pared. Mantenemos Y=0 y buscamos XZ+yaw con vista abierta a pasillos.
     if (!drawSplashFrame("Backrooms - Preparando spawn...", progressBase + W_SPAWN * 0.4f)) { AudioBgm_Shutdown(); glfwTerminate(); return 0; }
+    if (LIGHTING_FAST_LOAD)
+    {
+        // Sin busqueda de pasillo: spawn fijo (ahorra mucho CPU al arrancar)
+        camera.Position = glm::vec3(0.0f, 0.0f, 3.0f);
+        camera.Yaw = -90.0f;
+        camera.Pitch = -3.0f;
+        camera.ProcessMouseMovement(0.0f, 0.0f);
+        progressBase += W_SPAWN;
+        std::cout << "[Spawn] LIGHTING_FAST_LOAD: spawn fijo (0,0,3) yaw=-90\n";
+        if (!drawSplashFrame("Backrooms - Spawn listo", progressBase)) { AudioBgm_Shutdown(); glfwTerminate(); return 0; }
+    }
+    else
     {
         const float eyeY = 0.0f; // altura original del repo (NO floorY+1.7)
         auto freeWalk = [&](glm::vec3 p, glm::vec3 dir, float maxDist) -> float {
@@ -1466,11 +1495,11 @@ int main() {
         std::cout << "[Spawn] GitHub altura Y=0 conservada. Vista abierta a pasillos: score=" << bestScore
                   << " pos=(" << camera.Position.x << ", " << camera.Position.y << ", " << camera.Position.z
                   << ") yaw=" << camera.Yaw << " (repo original era 0,0,3 yaw=-90)\n";
-    }
-    progressBase += W_SPAWN;
-    if (!drawSplashFrame("Backrooms - Spawn listo", progressBase)) { AudioBgm_Shutdown(); glfwTerminate(); return 0; }
+        progressBase += W_SPAWN;
+        if (!drawSplashFrame("Backrooms - Spawn listo", progressBase)) { AudioBgm_Shutdown(); glfwTerminate(); return 0; }
+    } // end !LIGHTING_FAST_LOAD spawn search
 
-    // Texturas de menu
+    // Texturas de menu (pausa sigue disponible en modo rapido)
     if (!drawSplashFrame("Backrooms - Cargando interfaz...", progressBase + W_UI * 0.4f)) { AudioBgm_Shutdown(); glfwTerminate(); return 0; }
     menuStartTex = loadUiTexture("textures/menu_start.png");
     menuPauseTex = loadUiTexture("textures/menu_pause.png");
@@ -1478,16 +1507,16 @@ int main() {
     progressBase += W_UI;
     if (!drawSplashFrame("Backrooms - Interfaz lista", progressBase)) { AudioBgm_Shutdown(); glfwTerminate(); return 0; }
 
-    // Espera final realista (GPU/drivers terminan de asentar; evita "COMENZAR" prematuro + hitch)
+    // Espera final: en modo rapido casi cero; en demo completa ~2.2 s
     {
         const double settleStart = glfwGetTime();
-        const double settleSeconds = 2.2; // tiempo extra visible al 95-100%
+        const double settleSeconds = LIGHTING_FAST_LOAD ? 0.05 : 2.2;
         while (true)
         {
             double t = (glfwGetTime() - settleStart) / settleSeconds;
             if (t > 1.0) t = 1.0;
             float p = progressBase + W_SETTLE * static_cast<float>(t);
-            if (!drawSplashFrame("Backrooms - Finalizando...", p))
+            if (!drawSplashFrame(LIGHTING_FAST_LOAD ? "Backrooms - Listo (modo rapido)..." : "Backrooms - Finalizando...", p))
             {
                 AudioBgm_Shutdown();
                 glfwTerminate();
@@ -1503,26 +1532,44 @@ int main() {
             glfwTerminate();
             return 0;
         }
-        // un instante en 100% para que se lea
-        for (int i = 0; i < 20; ++i)
+        if (!LIGHTING_FAST_LOAD)
         {
-            if (!drawSplashFrame("Backrooms - Listo para jugar", 1.0f))
+            // un instante en 100% para que se lea (solo demo completa)
+            for (int i = 0; i < 20; ++i)
             {
-                AudioBgm_Shutdown();
-                glfwTerminate();
-                return 0;
+                if (!drawSplashFrame("Backrooms - Listo para jugar", 1.0f))
+                {
+                    AudioBgm_Shutdown();
+                    glfwTerminate();
+                    return 0;
+                }
             }
         }
     }
 
-    // Menu principal: SOLO ahora (carga completa, % = 100)
-    appState = AppState::Menu;
-    fadeBlack = 1.0f;
-    glfwSetWindowTitle(window, "Backrooms - Menu");
-    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
-    firstMouse = true;
-    lastFrame = static_cast<float>(glfwGetTime());
-    std::cout << "[UI] Carga 100%. Menu COMENZAR / SALIR disponible.\n";
+    if (LIGHTING_FAST_LOAD)
+    {
+        // Entra directo al juego (sin menu de COMENZAR)
+        appState = AppState::FadeIn;
+        fadeBlack = 1.0f;
+        glfwSetWindowTitle(window, "Backrooms - Iluminacion RAPIDA");
+        glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+        firstMouse = true;
+        lastFrame = static_cast<float>(glfwGetTime());
+        std::cout << "[UI] LIGHTING_FAST_LOAD: entrada directa al juego (sin menu).\n";
+        std::cout << "[UI] Pon LIGHTING_FAST_LOAD=false para carga/demo completa.\n";
+    }
+    else
+    {
+        // Menu principal: SOLO ahora (carga completa, % = 100)
+        appState = AppState::Menu;
+        fadeBlack = 1.0f;
+        glfwSetWindowTitle(window, "Backrooms - Menu");
+        glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+        firstMouse = true;
+        lastFrame = static_cast<float>(glfwGetTime());
+        std::cout << "[UI] Carga 100%. Menu COMENZAR / SALIR disponible.\n";
+    }
 
     // 9. Bucle principal
     while (!glfwWindowShouldClose(window)) {
@@ -1697,7 +1744,8 @@ int main() {
         model = glm::translate(model, backroomsPos);
         backroomsShader->setMat4("model", model);
         backroomsModel->Draw(*backroomsShader);
-        border->Draw(*backroomsShader);
+        if (border)
+            border->Draw(*backroomsShader);
 
         // Props (ya precargados) + culling por distancia al dibujar
         if (surveillanceCameraModel)
