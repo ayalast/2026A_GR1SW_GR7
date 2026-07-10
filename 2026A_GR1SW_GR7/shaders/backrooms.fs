@@ -143,58 +143,28 @@ vec3 CalcDirLight(DirLight light, vec3 normal, vec3 viewDir, vec3 albedo)
 
 vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, vec3 albedo, bool isCeiling)
 {
-    vec3 toLight = light.position - fragPos;
-    float distance = length(toLight);
-    vec3 lightDir = toLight / max(distance, 1e-4);
+    vec3 lightDir = normalize(light.position - fragPos);
     float ndotl = dot(normal, lightDir);
 
-    float diff;
-    bool isWall = (!isCeiling) && (abs(normal.y) < 0.45);
+    // Paredes: half-Lambert para penumbra natural
+    float diff = ndotl * 0.5 + 0.5;
+    diff = diff * diff;
 
+    // Techos: wrap moderado (no tan agresivo como antes: menos techo blanco en dark vecino)
     if (isCeiling || normal.y < -0.35)
     {
-        // Techos: wrap moderado (paneles legibles sin invadir dark vecino)
         float wrap = max(ndotl, 0.0) * 0.40 + 0.60;
         float ceilDiff = wrap * 0.55;
         if (light.position.y <= fragPos.y + 0.75)
             ceilDiff = max(ceilDiff, 0.48);
-        float hl = ndotl * 0.5 + 0.5;
-        hl = hl * hl;
-        diff = max(hl * 0.35, ceilDiff);
-    }
-    else if (isWall)
-    {
-        // PAREDES: el N·L clásico pinta "triangulos" / cuñas en la textura.
-        // Dejamos que mande la distancia radial (isolineas casi circulares en
-        // un plano) y usamos un facing muy suave, no un corte de Lambert.
-        float facing = max(ndotl, 0.0);
-        // Base generosa + poco peso al angulo -> charcos redondos, no cuñas
-        diff = 0.48 + 0.52 * (facing * 0.35 + 0.65);
-        // Ligera caida en angulos de pastoreo sin crear diagonal dura
-        diff *= mix(0.82, 1.0, smoothstep(-0.15, 0.55, ndotl));
-    }
-    else
-    {
-        // Suelo y demas: half-Lambert suave
-        float hl = ndotl * 0.5 + 0.5;
-        diff = hl * hl;
+        diff = max(diff * 0.35, ceilDiff);
     }
 
     vec3 reflectDir = reflect(-lightDir, normal);
     float spec = pow(max(dot(viewDir, reflectDir), 0.0), shininess);
-
-    // Atenuacion base (parametros del CPU)
-    float attenPhys = 1.0 / (light.constant + light.linear * distance
-                           + light.quadratic * (distance * distance));
-
-    // Envelope radial extra-suave: bordes redondos (no cuchilla)
-    // En paredes la forma la define casi solo este radio.
-    float softR = isWall ? 22.0 : 26.0;
-    float radial = 1.0 / (1.0 + (distance * distance) / (softR * softR));
-    // Mezcla: no perder completamente la atenuacion fisica, pero redondear
-    float attenuation = mix(attenPhys, attenPhys * radial, isWall ? 0.72 : 0.40);
-    // Cola muy suave al final del alcance (evita borde hexagonal/triangular)
-    attenuation *= 1.0 - smoothstep(softR * 0.72, softR * 1.15, distance);
+    float distance = length(light.position - fragPos);
+    // Atenuacion un poco mas suave que antes (bordes de charco menos cortantes)
+    float attenuation = 1.0 / (light.constant + light.linear * distance + light.quadratic * (distance * distance));
 
     vec3 ambient = light.ambient * albedo;
     vec3 diffuse = light.diffuse * diff * albedo;
