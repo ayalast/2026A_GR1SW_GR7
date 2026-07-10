@@ -13,6 +13,13 @@
 #include <cstdio>
 #include <cstring>
 #include <unordered_map>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <process.h>
+#endif
 
 // Incluimos Assimp SOLO para probar que el vinculador (Linker) no de errores.
 #include <assimp/Importer.hpp>
@@ -95,22 +102,31 @@ static float headBobAmount = 0.0f; // 0..1 suavizado
 static glm::vec3 headBobOffset(0.0f);
 static bool playerIsWalking = false;
 
-// UI hitboxes (menu 1920x1080): botones en y ≈ 0.546 y 0.634
-static bool uiHitPrimaryButton(double mx, double my)
+// UI hitboxes (menu 1920x1080).
+// Menu inicio: 2 botones (primary/secondary).
+// Pausa: 3 botones — CONTINUAR / REINICIAR / SALIR (y ≈ 0.52 / 0.60 / 0.68).
+static bool uiHitButtonAt(double mx, double my, double cy, double hw = 0.115, double hh = 0.038)
 {
     if (SCR_WIDTH == 0 || SCR_HEIGHT == 0) return false;
     double nx = mx / (double)SCR_WIDTH;
     double ny = my / (double)SCR_HEIGHT;
-    const double cx = 0.5, cy = 0.546, hw = 0.115, hh = 0.04;
+    const double cx = 0.5;
     return nx > cx - hw && nx < cx + hw && ny > cy - hh && ny < cy + hh;
+}
+static bool uiHitPrimaryButton(double mx, double my)
+{
+    // Menu inicio: COMENZAR; en pausa: CONTINUAR
+    return uiHitButtonAt(mx, my, (appState == AppState::Paused) ? 0.52 : 0.546);
 }
 static bool uiHitSecondaryButton(double mx, double my)
 {
-    if (SCR_WIDTH == 0 || SCR_HEIGHT == 0) return false;
-    double nx = mx / (double)SCR_WIDTH;
-    double ny = my / (double)SCR_HEIGHT;
-    const double cx = 0.5, cy = 0.634, hw = 0.115, hh = 0.04;
-    return nx > cx - hw && nx < cx + hw && ny > cy - hh && ny < cy + hh;
+    // Menu inicio: SALIR; en pausa: REINICIAR (medio)
+    return uiHitButtonAt(mx, my, (appState == AppState::Paused) ? 0.60 : 0.634);
+}
+static bool uiHitTertiaryButton(double mx, double my)
+{
+    // Solo pausa: SALIR (abajo)
+    return uiHitButtonAt(mx, my, 0.68);
 }
 
 static float distXZ(const glm::vec3& a, const glm::vec3& b)
@@ -1834,6 +1850,38 @@ static void resumeFromPause(GLFWwindow* window)
     std::cout << "[UI] CONTINUAR\n";
 }
 
+// Reinicia el proceso lo mas rapido posible (re-exec del mismo .exe, mismo cwd).
+// Ideal para iterar iluminacion: recompilas, pausas, REINICIAR y entras de nuevo con LIGHTING_FAST_LOAD.
+static void restartApplicationFast()
+{
+    std::cout << "[UI] REINICIAR: recargando aplicacion...\n";
+    AudioBgm_Shutdown();
+
+#ifdef _WIN32
+    char path[MAX_PATH];
+    DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH)
+    {
+        std::cerr << "[UI] REINICIAR fallo: no se pudo obtener la ruta del ejecutable.\n";
+        return;
+    }
+
+    // Cerrar GLFW antes de re-exec para no dejar ventana/contexto colgados
+    glfwTerminate();
+
+    // Reemplaza este proceso por uno nuevo (cwd se conserva -> models/shaders/sounds OK)
+    intptr_t r = _execl(path, path, (char*)nullptr);
+    (void)r;
+    // Si llegamos aqui, _execl fallo
+    std::cerr << "[UI] REINICIAR fallo (_execl). Codigo errno puede indicar causa.\n";
+    std::exit(1);
+#else
+    // Fallback no-Windows: solo cierra (el usuario relanza a mano)
+    std::cerr << "[UI] REINICIAR no implementado en esta plataforma; cerrando.\n";
+    std::exit(0);
+#endif
+}
+
 // ============================================================================
 // PROCESAR ENTRADA
 // ============================================================================
@@ -1860,10 +1908,15 @@ void processInput(GLFWwindow* window)
     // ----- PAUSA -----
     if (appState == AppState::Paused)
     {
+        static bool rWasDown = false;
+        const bool rDown = glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS;
         if (enterDown && !enterWasDown)
             resumeFromPause(window);
         if (escDown && !escWasDown)
             resumeFromPause(window); // Esc en pausa = continuar (tambien se puede salir con boton)
+        if (rDown && !rWasDown)
+            restartApplicationFast(); // R = recarga rapida del proceso
+        rWasDown = rDown;
         escWasDown = escDown;
         enterWasDown = enterDown;
         return;
@@ -1998,7 +2051,14 @@ void mouse_button_callback(GLFWwindow* window, int button, int action, int mods)
     }
     else if (uiHitSecondaryButton(mx, my))
     {
-        glfwSetWindowShouldClose(window, true);
+        if (appState == AppState::Paused)
+            restartApplicationFast(); // REINICIAR
+        else
+            glfwSetWindowShouldClose(window, true); // menu inicio: SALIR
+    }
+    else if (appState == AppState::Paused && uiHitTertiaryButton(mx, my))
+    {
+        glfwSetWindowShouldClose(window, true); // SALIR
     }
 }
 
