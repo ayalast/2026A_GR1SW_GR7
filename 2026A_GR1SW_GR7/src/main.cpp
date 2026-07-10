@@ -67,8 +67,9 @@ static bool uiClickLatch = false;       // evita multi-click el mismo frame
 // Culling por distancia al DIBUJAR (props se precargan en splash; sin stream al caminar)
 static const float STREAM_DRAW_RADIUS   = 55.0f; // no dibuja instancias muy lejanas
 static const float STREAM_SHADOW_RADIUS = 32.0f; // sombras solo cerca
-static const float STREAM_LIGHT_RADIUS  = 52.0f; // point lights del techo relevantes
-static const int   STREAM_MAX_POINT_LIGHTS = 36;
+// Radio grande: evita "pop" de luces al caminar (antes 52u se sentia cerca)
+static const float STREAM_LIGHT_RADIUS  = 100.0f; // point lights del techo relevantes
+static const int   STREAM_MAX_POINT_LIGHTS = 48;
 
 // --- Iteracion de iluminacion (arranque SUPER rapido) ---
 // true  = solo mapa visual + colisiones + luces. Sin props, border, anclas de pared,
@@ -1694,8 +1695,9 @@ int main() {
             // Ambient local generoso: rellena charcos redondos sin N·L triangular
             glm::vec3 ambient = baseColor * 0.055f * monsterFactor; // era 0.012
 
+            // Fade suave y LEJOS (antes 44-56u se notaba al caminar)
             float distToCam = glm::distance(camera.Position, ceilingLights[i].position);
-            float distanceFade = 1.0f - glm::clamp((distToCam - 44.0f) / 12.0f, 0.0f, 1.0f);
+            float distanceFade = 1.0f - glm::clamp((distToCam - 72.0f) / 28.0f, 0.0f, 1.0f);
             diffuse *= distanceFade;
             specular *= distanceFade;
             ambient *= distanceFade;

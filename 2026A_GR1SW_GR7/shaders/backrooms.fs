@@ -96,9 +96,11 @@ void main()
         float luma = dot(albedo, vec3(0.299, 0.587, 0.114));
         float panelMask = smoothstep(0.55, 0.82, luma);
 
-        // Visibilidad por distancia: al alejarse, los focos se "apagan" con el ambiente
-        // (antes que la niebla general, para no ver cuadros blancos en el vacio negro)
-        float nearVis = 1.0 - smoothstep(32.0, 78.0, distToCamera);
+        // Visibilidad por distancia: se apagan LEJOS y con transicion LARGA/suave
+        // (antes empezaba ~32u y se sentia "pop" al caminar; ahora ~70..150u)
+        float nearVis = 1.0 - smoothstep(70.0, 150.0, distToCamera);
+        // Curva un poco mas suave (menos brusco en el medio del rango)
+        nearVis = nearVis * nearVis * (3.0 - 2.0 * nearVis); // smoothstep-like ease
 
         // Solo brillan si HAY luz real cerca Y estan a distancia legible
         float glow = litMask * nearVis;
@@ -111,10 +113,9 @@ void main()
         float darkPanel = 1.0 - glow;
         result *= mix(1.0, mix(0.40, 0.035, panelMask), darkPanel);
 
-        // Extincion extra del techo al fondo (mas agresiva que paredes)
-        // Asi no quedan "luces flotando" en el negro del pasillo lejano
-        float ceilExtinct = smoothstep(40.0, 95.0, distToCamera);
-        result *= (1.0 - ceilExtinct * 0.92);
+        // Extincion extra del techo: mas lejos y mas gradual que antes
+        float ceilExtinct = smoothstep(85.0, 165.0, distToCamera);
+        result *= (1.0 - ceilExtinct * 0.88);
     }
 
     // Relleno minimo global (NO sube dark zones; el brillo lit viene de point lights ON)
@@ -124,9 +125,9 @@ void main()
         result += albedo * fill;
     }
 
-    // Niebla a distancia (ambiente general)
-    float fogStart = 55.0;
-    float fogEnd = 130.0;
+    // Niebla a distancia: un poco mas lejos para alinear con paneles (transicion suave)
+    float fogStart = 75.0;
+    float fogEnd = 165.0;
     float fogFactor = smoothstep(fogStart, fogEnd, distToCamera);
     result = mix(result, vec3(0.0), fogFactor);
 
