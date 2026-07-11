@@ -90,7 +90,7 @@ void main()
         float cLuma = dot(albedo, vec3(0.299, 0.587, 0.114));
         ceilingPanelMask = smoothstep(0.50, 0.78, cLuma);
         if (lightsBlackout)
-            albedo = mix(albedo, vec3(0.035, 0.034, 0.030), ceilingPanelMask);
+            albedo = mix(albedo, vec3(0.10, 0.095, 0.085), ceilingPanelMask); // gris oscuro, no negro
     }
 
     vec3 viewDir = normalize(viewPos - FragPos);
@@ -148,7 +148,7 @@ void main()
             result *= (1.0 - ceilExtinct * 0.88);
             // Tope: paneles no pasan de gris muy oscuro aunque F este a tope
             float rL = max(dot(result, vec3(0.299, 0.587, 0.114)), 0.0);
-            float cap = mix(1.0, 0.12, panelMask); // paneles max ~0.12 luma
+            float cap = mix(1.0, 0.22, panelMask); // paneles max gris oscuro legible
             if (rL > 1e-5)
                 result *= min(1.0, cap / rL);
         }

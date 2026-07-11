@@ -50,7 +50,7 @@ static char  g_phonePath[512] = {};
 static float g_phoneSilenceLeft = 20.0f; // hasta la primera llamada
 static float g_phoneRingGapLeft = 0.0f;
 static int   g_phoneRingsLeft = 0;
-static const float g_phoneVolume = 0.085f; // bajo: suena a la distancia
+static const float g_phoneVolume = 0.025f; // muy bajo: suena lejos (antes 0.085 al lado)
 static const float g_phoneRingGap = 2.8f;  // segundos entre rings (si el mp3 es corto)
 
 static float randRange(float lo, float hi)
