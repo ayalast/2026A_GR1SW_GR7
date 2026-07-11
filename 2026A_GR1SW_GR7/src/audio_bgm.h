@@ -23,10 +23,16 @@ void AudioBgm_EnterGameAmbient();
 void AudioBgm_EnterMenuLoop();
 
 // Llamar cada frame con deltaTime (segundos).
-void AudioBgm_Update(float deltaTime);
+// Si gameActive=true, actualiza tambien llamadas de telefono lejanas.
+void AudioBgm_Update(float deltaTime, bool gameActive = false);
 
 // SFX one-shot (ej. linterna on/off). Misma pista se puede re-disparar.
 bool AudioBgm_PlaySfx(const char* path, float volume = 0.85f);
+
+// Telefono a lo lejos: path del ring (un solo tono). En juego suena 4-6 rings
+// por "llamada" y luego silencio largo aleatorio.
+void AudioBgm_PhoneRingSetPath(const char* path);
+void AudioBgm_PhoneRingReset(); // al entrar al juego / salir
 
 // Loop de proximidad (monstruo). Cargar una vez; cada frame setear volumen 0..1.
 // El archivo suele ser muy fuerte: usa volumen max muy bajo (ej. 0.04).

@@ -82,10 +82,24 @@ void main()
         albedo = chroma * softL;
     }
 
+    // Blackout: paneles fluorescentes del techo se ven APAGADOS (gris oscuro)
+    // aunque la linterna los apunte (albedo blanco ya no se ve "encendido").
+    float ceilingPanelMask = 0.0;
+    if (isCeiling)
+    {
+        float cLuma = dot(albedo, vec3(0.299, 0.587, 0.114));
+        ceilingPanelMask = smoothstep(0.50, 0.78, cLuma);
+        if (lightsBlackout)
+            albedo = mix(albedo, vec3(0.035, 0.034, 0.030), ceilingPanelMask);
+    }
+
     vec3 viewDir = normalize(viewPos - FragPos);
 
     // levelWall: luz en blanco + reaplicar albedo. Props: albedo real.
+    // Techo en blackout: NO usar albedo blanco de shade (evita focos "encendidos")
     vec3 shadeAlbedo = levelWall ? vec3(1.0) : albedo;
+    if (isCeiling && lightsBlackout)
+        shadeAlbedo = albedo;
 
     vec3 result = CalcDirLight(dirLight, norm, viewDir, shadeAlbedo);
 
@@ -125,27 +139,38 @@ void main()
     // Paneles de techo (nivel); en props isCeiling casi no aplica
     if (isCeiling)
     {
-        float litAmount = length(result);
-        float litMask = smoothstep(0.08, 0.28, litAmount);
+        float panelMask = ceilingPanelMask;
+        if (lightsBlackout)
+        {
+            // Sin auto-emision: linterna solo revela panel mate apagado
+            // (ya se oscurecio el albedo arriba)
+            float ceilExtinct = smoothstep(85.0, 165.0, distToCamera);
+            result *= (1.0 - ceilExtinct * 0.88);
+            // Tope: paneles no pasan de gris muy oscuro aunque F este a tope
+            float rL = max(dot(result, vec3(0.299, 0.587, 0.114)), 0.0);
+            float cap = mix(1.0, 0.12, panelMask); // paneles max ~0.12 luma
+            if (rL > 1e-5)
+                result *= min(1.0, cap / rL);
+        }
+        else
+        {
+            float litAmount = length(result);
+            float litMask = smoothstep(0.08, 0.28, litAmount);
 
-        float luma = dot(albedo, vec3(0.299, 0.587, 0.114));
-        float panelMask = smoothstep(0.55, 0.82, luma);
+            float nearVis = 1.0 - smoothstep(70.0, 150.0, distToCamera);
+            nearVis = nearVis * nearVis * (3.0 - 2.0 * nearVis);
 
-        float nearVis = 1.0 - smoothstep(70.0, 150.0, distToCamera);
-        nearVis = nearVis * nearVis * (3.0 - 2.0 * nearVis);
+            float glow = litMask * nearVis;
 
-        float glow = litMask * nearVis;
+            result *= mix(1.0, 1.45, glow * panelMask);
+            result += albedo * 0.32 * glow * panelMask;
 
-        result *= mix(1.0, 1.45, glow * panelMask);
-        result += albedo * 0.32 * glow * panelMask;
+            float darkPanel = 1.0 - glow;
+            result *= mix(1.0, mix(0.40, 0.035, panelMask), darkPanel);
 
-        float darkPanel = 1.0 - glow;
-        float offFloor = lightsBlackout ? 0.01 : 0.40;
-        float offPanel = lightsBlackout ? 0.005 : 0.035;
-        result *= mix(1.0, mix(offFloor, offPanel, panelMask), darkPanel);
-
-        float ceilExtinct = smoothstep(85.0, 165.0, distToCamera);
-        result *= (1.0 - ceilExtinct * 0.88);
+            float ceilExtinct = smoothstep(85.0, 165.0, distToCamera);
+            result *= (1.0 - ceilExtinct * 0.88);
+        }
     }
 
     // Fill del 5818e14 solo en modo claro; negro total = sin relleno

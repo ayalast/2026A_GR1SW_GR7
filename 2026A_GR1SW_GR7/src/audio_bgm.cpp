@@ -45,6 +45,14 @@ static AmbientPhase g_ambientPhase = AmbientPhase::Silent;
 static float g_ambientTimer = 0.0f;
 static float g_ambientNext  = 0.0f;
 
+// Telefono lejano: un archivo = 1 ring; varias repeticiones = 1 "llamada"
+static char  g_phonePath[512] = {};
+static float g_phoneSilenceLeft = 20.0f; // hasta la primera llamada
+static float g_phoneRingGapLeft = 0.0f;
+static int   g_phoneRingsLeft = 0;
+static const float g_phoneVolume = 0.085f; // bajo: suena a la distancia
+static const float g_phoneRingGap = 2.8f;  // segundos entre rings (si el mp3 es corto)
+
 static float randRange(float lo, float hi)
 {
     const float t = static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX);
@@ -290,14 +298,80 @@ void AudioBgm_EnterMenuLoop()
     std::cout << "[Audio] Modo menu: loop continuo vol=" << g_menuVolume << "\n";
 }
 
-void AudioBgm_Update(float deltaTime)
+void AudioBgm_PhoneRingSetPath(const char* path)
 {
-    if (g_mode != BgmMode::GameAmbient)
+    if (!path || !path[0])
+    {
+        g_phonePath[0] = '\0';
         return;
+    }
+#if defined(_MSC_VER)
+    strncpy_s(g_phonePath, sizeof(g_phonePath), path, _TRUNCATE);
+#else
+    std::strncpy(g_phonePath, path, sizeof(g_phonePath) - 1);
+    g_phonePath[sizeof(g_phonePath) - 1] = '\0';
+#endif
+    g_phoneSilenceLeft = randRange(25.0f, 55.0f);
+    g_phoneRingGapLeft = 0.0f;
+    g_phoneRingsLeft = 0;
+    std::cout << "[Audio] Telefono lejano: " << g_phonePath
+              << " (5 rings/llamada, vol=" << g_phoneVolume << ")\n";
+}
+
+void AudioBgm_PhoneRingReset()
+{
+    g_phoneSilenceLeft = randRange(30.0f, 70.0f);
+    g_phoneRingGapLeft = 0.0f;
+    g_phoneRingsLeft = 0;
+}
+
+static void updatePhoneRing(float deltaTime)
+{
+    if (g_phonePath[0] == '\0')
+        return;
+
+    if (g_phoneRingsLeft > 0)
+    {
+        g_phoneRingGapLeft -= deltaTime;
+        if (g_phoneRingGapLeft <= 0.0f)
+        {
+            AudioBgm_PlaySfx(g_phonePath, g_phoneVolume);
+            g_phoneRingsLeft--;
+            if (g_phoneRingsLeft > 0)
+                g_phoneRingGapLeft = g_phoneRingGap;
+            else
+            {
+                // Fin de llamada: silencio largo hasta la siguiente
+                g_phoneSilenceLeft = randRange(50.0f, 130.0f);
+                std::cout << "[Audio] Llamada terminada. Proxima en ~"
+                          << g_phoneSilenceLeft << "s\n";
+            }
+        }
+        return;
+    }
+
+    g_phoneSilenceLeft -= deltaTime;
+    if (g_phoneSilenceLeft <= 0.0f)
+    {
+        // 4-6 rings (default 5) = llamada sin contestar
+        g_phoneRingsLeft = 4 + (std::rand() % 3); // 4, 5 o 6
+        g_phoneRingGapLeft = 0.0f; // primer ring ya
+        std::cout << "[Audio] Telefono lejano: " << g_phoneRingsLeft << " rings\n";
+    }
+}
+
+void AudioBgm_Update(float deltaTime, bool gameActive)
+{
     if (deltaTime < 0.0f)
         deltaTime = 0.0f;
     if (deltaTime > 0.25f)
         deltaTime = 0.25f;
+
+    if (gameActive)
+        updatePhoneRing(deltaTime);
+
+    if (g_mode != BgmMode::GameAmbient)
+        return;
 
     g_ambientTimer += deltaTime;
 

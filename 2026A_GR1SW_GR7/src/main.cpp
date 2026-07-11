@@ -1419,6 +1419,7 @@ int main() {
         // Aviso de proximidad (loop; volumen por distancia — el mp3 es muy fuerte)
         if (!AudioBgm_ProximityLoad("sounds/entity_proximity.mp3"))
             std::cout << "[Audio] Aviso: no se cargo entity_proximity.mp3\n";
+        AudioBgm_PhoneRingSetPath("sounds/phone_ring.mp3");
     }
     progressBase += W_DEMON;
     if (!drawSplashFrame("Backrooms - Entidad lista", progressBase)) { AudioBgm_Shutdown(); glfwTerminate(); return 0; }
@@ -1654,7 +1655,8 @@ int main() {
         if (deltaTime > 0.1f) deltaTime = 0.1f;
 
         // BGM: en juego hace rachas/silencios; en menu no hace nada (loop fijo)
-        AudioBgm_Update(deltaTime);
+        // Telefono lejano solo en juego activo (Playing/FadeIn), no en menu/pausa
+        AudioBgm_Update(deltaTime, appState == AppState::Playing || appState == AppState::FadeIn);
 
         processInput(window);
 
@@ -1942,6 +1944,7 @@ static void startGameFromMenu(GLFWwindow* window)
     glfwSetWindowTitle(window, "Backrooms - Grupo 7");
     // Mitad de volumen + musica por rachas (estilo Minecraft)
     AudioBgm_EnterGameAmbient();
+    AudioBgm_PhoneRingReset();
     std::cout << "[UI] COMENZAR -> fundido al juego\n";
 }
 
