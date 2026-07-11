@@ -70,9 +70,11 @@ public:
     }
 
     // processes input received from any keyboard-like input system. Accepts input parameter in the form of camera defined ENUM (to abstract it from windowing systems)
-    void ProcessKeyboard(Camera_Movement direction, float deltaTime, CollisionManager colManager)
+    // speedMul: 1.0 caminar, ~1.55 sprint (Ctrl+W)
+    void ProcessKeyboard(Camera_Movement direction, float deltaTime, CollisionManager colManager, float speedMul = 1.0f)
     {
-        float velocity = MovementSpeed * deltaTime;
+        if (speedMul < 0.1f) speedMul = 0.1f;
+        float velocity = MovementSpeed * speedMul * deltaTime;
         // Movimiento SOLO en el plano del suelo (ignora Pitch).
         // 1) Proyectar Front/Right a XZ y normalizar (velocidad constante).
         // 2) Si se mira casi vertical (Front.xz ~ 0), usar Yaw.

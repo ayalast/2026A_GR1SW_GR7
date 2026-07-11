@@ -30,6 +30,9 @@ void AudioBgm_EnterGameAmbient();
 // Si vuelves al menu principal: loop continuo al volumen original.
 void AudioBgm_EnterMenuLoop();
 
+// true = silencio total de BGM (modo luces apagadas). false = reanuda rachas de juego.
+void AudioBgm_SetBlackoutMute(bool mute);
+
 // Llamar cada frame con deltaTime (segundos).
 // Si gameActive=true, actualiza tambien llamadas de telefono / voces lejanas.
 void AudioBgm_Update(float deltaTime, bool gameActive = false);

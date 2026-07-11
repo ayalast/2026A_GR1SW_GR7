@@ -729,6 +729,8 @@ static void toggleLightsBlackoutMode()
     lightsBlackoutMode = !lightsBlackoutMode;
     if (g_ceilingLightsPtr)
         applyCeilingLightMode(*g_ceilingLightsPtr);
+    // En negro total la musica se calla del todo; al prender vuelve a rachas
+    AudioBgm_SetBlackoutMute(lightsBlackoutMode);
     std::cout << "[UI] Luces -> " << (lightsBlackoutMode ? "APAGADAS (mapa negro)" : "ENCENDIDAS (modo claro)") << "\n";
 }
 
@@ -2193,36 +2195,42 @@ void processInput(GLFWwindow* window)
         const bool wantS = glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS;
         const bool wantA = glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS;
         const bool wantD = glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS;
+        // Sprint tipo Minecraft: Ctrl + W (solo al avanzar)
+        const bool wantCtrl =
+            glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
+            glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
+        const bool playerIsSprinting = wantW && wantCtrl && !wantS;
         playerIsWalking = wantW || wantS || wantA || wantD;
 
+        // 1.0 caminar | ~1.55 sprint (mas rapido + bob/pasos mas frecuentes)
+        const float moveMul = playerIsSprinting ? 1.55f : 1.0f;
         if (wantW)
-            camera.ProcessKeyboard(FORWARD, deltaTime, colManager);
+            camera.ProcessKeyboard(FORWARD, deltaTime, colManager, moveMul);
         if (wantS)
-            camera.ProcessKeyboard(BACKWARD, deltaTime, colManager);
+            camera.ProcessKeyboard(BACKWARD, deltaTime, colManager, 1.0f);
         if (wantA)
-            camera.ProcessKeyboard(LEFT, deltaTime, colManager);
+            camera.ProcessKeyboard(LEFT, deltaTime, colManager, playerIsSprinting ? 1.15f : 1.0f);
         if (wantD)
-            camera.ProcessKeyboard(RIGHT, deltaTime, colManager);
+            camera.ProcessKeyboard(RIGHT, deltaTime, colManager, playerIsSprinting ? 1.15f : 1.0f);
 
-        // Head-bob: balanceo lateral + leve vertical al caminar (se ve sobre todo con linterna)
+        // Head-bob: mas rapido y un poco mas fuerte al sprint
         {
             const float targetBob = playerIsWalking ? 1.0f : 0.0f;
-            // Suavizado de entrada/salida
             const float bobLerp = 1.0f - std::exp(-deltaTime * (playerIsWalking ? 10.0f : 8.0f));
             headBobAmount += (targetBob - headBobAmount) * bobLerp;
 
+            const float bobHz = playerIsSprinting ? 14.5f : 9.5f;
             if (playerIsWalking)
-                headBobTimer += deltaTime * 9.5f; // frecuencia de paso
+                headBobTimer += deltaTime * bobHz;
             else
-                headBobTimer += deltaTime * 2.0f; // decae la fase lentamente
+                headBobTimer += deltaTime * 2.0f;
 
-            // Lateral (sin): ondula izquierda-derecha; vertical (sin 2x): sube-baja como pasos
-            const float sway = std::sin(headBobTimer) * 0.055f * headBobAmount;
-            const float bobY = std::sin(headBobTimer * 2.0f) * 0.035f * headBobAmount;
+            const float bobAmp = playerIsSprinting ? 1.25f : 1.0f;
+            const float sway = std::sin(headBobTimer) * 0.055f * headBobAmount * bobAmp;
+            const float bobY = std::sin(headBobTimer * 2.0f) * 0.035f * headBobAmount * bobAmp;
             headBobOffset = camera.Right * sway + camera.WorldUp * bobY;
 
-            // Pasos: un WAV de un solo paso, repitiendo al ritmo del bob (cada pie)
-            // Cruce por cero del sway = un pie toca el suelo (~2 veces por ciclo lateral).
+            // Pasos al ritmo del bob (mas rapidos en sprint porque bobHz sube)
             static float prevSwaySin = 0.0f;
             const float swaySin = std::sin(headBobTimer);
             if (playerIsWalking && headBobAmount > 0.35f && appState == AppState::Playing)
@@ -2231,7 +2239,11 @@ void processInput(GLFWwindow* window)
                     (prevSwaySin <= 0.0f && swaySin > 0.0f) ||
                     (prevSwaySin >= 0.0f && swaySin < 0.0f);
                 if (crossed)
-                    AudioBgm_PlaySfx("sounds/footstep.wav", 0.1375f); // mitad otra vez (antes 0.275)
+                {
+                    // Sprint: un poco mas fuertes y con pitch un poco mas alto (via footstep pitch random ya)
+                    const float stepVol = playerIsSprinting ? 0.16f : 0.1375f;
+                    AudioBgm_PlaySfx("sounds/footstep.wav", stepVol);
+                }
             }
             if (!playerIsWalking)
                 prevSwaySin = 0.0f;

@@ -60,6 +60,7 @@ enum class BgmMode
     GameAmbient    // en juego: rachas + silencios
 };
 static BgmMode g_mode = BgmMode::Off;
+static bool g_blackoutMute = false; // luces apagadas: BGM en silencio total
 
 enum class AmbientPhase
 {
@@ -362,10 +363,38 @@ void AudioBgm_EnterGameAmbient()
     stopSoundSoft();
     scheduleSilence();
     g_ambientNext = randRange(4.0f, 22.0f);
+    // Si ya estamos en blackout, no arrancar rachas
+    if (g_blackoutMute)
+        g_ambientNext = 1.0e9f;
 
     std::cout << "[Audio] Modo juego: vol~" << g_gameVolume
               << " + rachas aleatorias (silencio primero ~"
               << g_ambientNext << "s)\n";
+}
+
+void AudioBgm_SetBlackoutMute(bool mute)
+{
+    g_blackoutMute = mute;
+    if (mute)
+    {
+        // Corte inmediato de la musica (modo terror / luces off)
+        stopSoundSoft();
+        g_ambientPhase = AmbientPhase::Silent;
+        g_ambientTimer = 0.0f;
+        g_ambientNext = 1.0e9f; // no reprogramar rachas
+        g_fadeOutTimer = 0.0f;
+        std::cout << "[Audio] BGM mute blackout (silencio total)\n";
+    }
+    else
+    {
+        // Al prender luces: silencio corto y luego rachas normales
+        if (g_mode == BgmMode::GameAmbient)
+        {
+            scheduleSilence();
+            g_ambientNext = randRange(6.0f, 20.0f);
+        }
+        std::cout << "[Audio] BGM unmute (luces on)\n";
+    }
 }
 
 void AudioBgm_EnterMenuLoop()
@@ -505,6 +534,14 @@ void AudioBgm_Update(float deltaTime, bool gameActive)
 
     if (g_mode != BgmMode::GameAmbient)
         return;
+
+    // Luces apagadas: no hay musica
+    if (g_blackoutMute)
+    {
+        if (g_soundReady && ma_sound_is_playing(&g_bgm) == MA_TRUE)
+            stopSoundSoft();
+        return;
+    }
 
     g_ambientTimer += deltaTime;
 
