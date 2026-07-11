@@ -54,7 +54,7 @@ static char  g_phonePath[512] = {};
 static float g_phoneSilenceLeft = 20.0f; // hasta la primera llamada
 static float g_phoneRingGapLeft = 0.0f;
 static int   g_phoneRingsLeft = 0;
-static const float g_phoneVolume = 0.010f; // aun mas lejos (antes 0.025 / 0.085)
+static const float g_phoneVolume = 0.0045f; // muy lejano + archivo con reverb
 static const float g_phoneRingGap = 2.8f;  // segundos entre rings (si el mp3 es corto)
 
 // Voces lejanas (3 archivos ya con reverb/distorsion)
