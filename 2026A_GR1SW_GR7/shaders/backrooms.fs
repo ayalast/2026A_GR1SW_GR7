@@ -144,10 +144,10 @@ void main()
         result *= (1.0 - ceilExtinct * 0.88);
     }
 
-    // Fill minimo: dark zones casi negro; lit brilla por point lights (no por fill)
+    // Fill muy bajo: dark = negro; lit tiene volumen por N·L (no se aplana)
     if (!isCeiling)
     {
-        float fill = isFloor ? 0.004 : 0.0035;
+        float fill = isFloor ? 0.0025 : 0.0018;
         result += albedo * fill;
     }
 
@@ -164,10 +164,11 @@ void main()
     float fogFactor = smoothstep(fogStart, fogEnd, distToCamera);
     result = mix(result, vec3(0.0), fogFactor);
 
-    // Tone map por luminancia (no por canal: no reintroduce panal)
+    // Tone map por luminancia + un poco mas de contraste (menos "plano")
     float lumaIn = max(dot(result, vec3(0.299, 0.587, 0.114)), 1e-5);
-    float mapped = (lumaIn / (lumaIn + 0.62)) * 1.22;
-    mapped = min(mapped, 0.92 + mapped * 0.06);
+    float mapped = (lumaIn / (lumaIn + 0.58)) * 1.20;
+    mapped = pow(max(mapped, 1e-5), 0.94);
+    mapped = min(mapped, 0.93 + mapped * 0.05);
     result = result * (mapped / lumaIn);
     result = clamp(result, 0.0, 1.0);
 
@@ -216,28 +217,34 @@ vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, v
     }
     else if (isWall)
     {
-        // Charcos redondos en el plano de la pared (no triangulos de Lambert)
+        // Sombras de muro (ref img1): cara opuesta a la luz se oscurece varios metros.
+        // Charco suave en el plano (sin triangulo duro) + N·L real (no wrap plano).
         float planeOff = abs(dot(toLight, normal));
         vec3 onPlane = toLight - normal * dot(toLight, normal);
         float radial = length(onPlane);
 
-        float sigma = 5.2 + planeOff * 0.42;
+        float sigma = 4.2 + planeOff * 0.30;
         float circle = exp(-(radial * radial) / (2.0 * sigma * sigma));
-        float outer = 1.0 - smoothstep(sigma * 0.9, sigma * 2.4, radial);
+        float outer = 1.0 - smoothstep(sigma * 0.75, sigma * 2.0, radial);
 
-        shape = max(circle, outer * 0.40);
+        shape = max(circle, outer * 0.30);
         shape = clamp(shape, 0.0, 1.0);
 
-        float facing = 0.55 + 0.45 * max(ndotl, 0.0);
+        // Antes: facing min 0.55 => paredes planas. Ahora penumbra real.
+        float facing = max(ndotl, 0.0);
+        facing = smoothstep(0.0, 0.38, facing);
+        facing = mix(0.08, 1.0, facing);
         diff = facing;
     }
     else if (isFloorSurf)
     {
-        float hl = ndotl * 0.5 + 0.5;
-        diff = hl * hl;
+        // Charcos + penumbra en suelo (volumen, no moqueta plana)
         float horiz = length(vec2(toLight.x, toLight.z));
-        float floorCircle = exp(-(horiz * horiz) / (2.0 * 7.5 * 7.5));
-        shape = mix(0.55, 1.0, floorCircle);
+        float floorCircle = exp(-(horiz * horiz) / (2.0 * 5.0 * 5.0));
+        float penumbra = 1.0 - smoothstep(3.5, 12.0, horiz);
+        shape = max(floorCircle, penumbra * 0.32);
+        float hl = max(ndotl, 0.0);
+        diff = mix(0.10, 1.0, hl * hl);
     }
     else
     {
@@ -250,9 +257,13 @@ vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, v
 
     float attenPhys = 1.0 / (light.constant + light.linear * distance
                            + light.quadratic * (distance * distance));
-    float attenuation = isWall ? pow(max(attenPhys, 1e-6), 0.82) : attenPhys;
+    // Caida un poco mas marcada en muro/suelo = dark rooms no se rellenan y hay penumbra
+    float attenuation = (isWall || isFloorSurf)
+        ? pow(max(attenPhys, 1e-6), 1.05)
+        : attenPhys;
 
-    float ambShape = isWall ? mix(0.35, 0.85, shape) : 1.0;
+    float ambShape = isWall ? mix(0.10, 0.65, shape)
+                   : (isFloorSurf ? mix(0.18, 1.0, shape) : 1.0);
     float difShape = isWall ? shape : shape;
 
     vec3 ambient = light.ambient * albedo * attenuation * ambShape;

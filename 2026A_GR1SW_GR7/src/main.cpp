@@ -696,10 +696,9 @@ void findCeilingLights(const Model& model, const glm::vec3& worldOffset, std::ve
 
     float ceilY = 8.565f + worldOffset.y - 1.2f;
 
-    // ~60% LIT con el look "bueno" de siempre (mismas intensidades de lámpara).
-    // ~40% DARK = bolsas/cuartos LOCALES con techo apagado (0 tubos), rodeados de lit.
-    // zoneSize chico = rincones, no océanos negros.
-    const float zoneSize = 26.0f;
+    // ~60% LIT (fluorescentes ON). ~40% DARK = pasillos/cuartos SIN ninguna lámpara ON.
+    // zoneSize grande para que el centro del dark no lo "rellenen" luces del lit vecino.
+    const float zoneSize = 38.0f;
     using ZoneKey = std::pair<int, int>;
     struct ZoneKeyHash
     {
@@ -714,18 +713,20 @@ void findCeilingLights(const Model& model, const glm::vec3& worldOffset, std::ve
         return { ix, iz };
     };
 
-    // Bolsas locales en rejilla 5x5: en cada bloque, 2x2 dark (~40%) y el resto lit alrededor.
-    // Así cada rincón oscuro tiene vecinos iluminados (no franjas infinitas).
+    // Refs Backrooms:
+    //  - pasillo negro (img1): franjas de 1 celda cada 5
+    //  - cuarto negro (img2): bloques 2x2 en la rejilla
+    // Total ~38-42% dark; el resto lit alrededor.
     auto isDarkRoom = [](int ix, int iz) -> bool {
         const int mx = ((ix % 5) + 5) % 5;
         const int mz = ((iz % 5) + 5) % 5;
-        // Esquina 2x2 del bloque 5x5 = 4/25... poco. Usar dos 2x2 desfasados ≈ 8/25=32%
-        // + una celda extra ≈ 40%.
-        const bool pocketA = (mx <= 1 && mz <= 1);           // 2x2
-        const bool pocketB = (mx >= 3 && mz >= 3);           // 2x2 opuesto
-        const bool pocketC = (mx == 2 && mz == 0);           // celda extra
-        const bool pocketD = (mx == 0 && mz == 3);           // celda extra
-        return pocketA || pocketB || pocketC || pocketD;     // 4+4+1+1 = 10/25 = 40%
+        // Pasillo oscuro vertical (1 de cada 5 columnas de zona)
+        if (mx == 0) return true;
+        // Pasillo oscuro horizontal (1 de cada 5 filas), sin doblar todo el cruce ya contado
+        if (mz == 0 && mx != 0) return true;
+        // Cuarto negro 2x2 (hueco tipo img2), lejos de las franjas
+        if (mx >= 2 && mx <= 3 && mz >= 2 && mz <= 3) return true;
+        return false;
     };
 
     std::unordered_map<ZoneKey, bool, ZoneKeyHash> zoneIsDark;
@@ -740,7 +741,19 @@ void findCeilingLights(const Model& model, const glm::vec3& worldOffset, std::ve
         }
     }
 
-    // Sin expandir dark. Solo log: lit alrededor de cada bolsa se mantiene.
+    // Forzar cuartos dark grandes CERCA del spawn para que se noten al jugar
+    // (spawn ~ 0,0,3). 3x3 celdas = ~114u de "vacío negro" fácil de encontrar.
+    auto paintDarkBlob = [&](float wx, float wz, int radiusCells) {
+        ZoneKey c = zoneKey(wx, wz);
+        for (int dx = -radiusCells; dx <= radiusCells; ++dx)
+            for (int dz = -radiusCells; dz <= radiusCells; ++dz)
+                zoneIsDark[{ c.first + dx, c.second + dz }] = true;
+    };
+    paintDarkBlob( 28.0f,  12.0f, 1); // cuarto dark cerca +X
+    paintDarkBlob(-32.0f,  18.0f, 1);
+    paintDarkBlob( 10.0f,  55.0f, 1); // mas al fondo +Z
+    paintDarkBlob(  0.0f, -48.0f, 1);
+
     std::unordered_map<ZoneKey, bool, ZoneKeyHash> zoneDarkSmoothed = zoneIsDark;
 
     int onCount = 0;
@@ -759,12 +772,12 @@ void findCeilingLights(const Model& model, const glm::vec3& worldOffset, std::ve
 
             if (darkZone)
             {
-                cl.isOn = false; // negro total
+                cl.isOn = false; // negro total: sin lámpara de techo
                 darkZoneLights++;
             }
             else
             {
-                cl.isOn = roll(rng) > 0.08f; // lit: como antes
+                cl.isOn = roll(rng) > 0.06f; // lit: casi todas ON
                 litZoneLights++;
             }
 
@@ -780,7 +793,9 @@ void findCeilingLights(const Model& model, const glm::vec3& worldOffset, std::ve
     std::cout << "Ceiling lights generated: " << lights.size()
               << " (ON=" << onCount << " OFF=" << offCount
               << ", dark~" << darkPct << "% slots, lit~" << (100.0f - darkPct)
-              << "%, zone=" << zoneSize << "u, dark=0 tubes, bolsas 2x2 locales ~40%)\n";
+              << "%, zone=" << zoneSize << "u, DARK=0 tubes + blobs cerca spawn)\n";
+    std::cout << "[Light] Busca cuartos/pasillos NEGROS (sin paneles) cerca de "
+              << "(+28,+12), (-32,+18), (0,-48). Resto del mapa lit.\n";
 }
 
 
@@ -1683,10 +1698,10 @@ int main() {
         backroomsShader->setFloat("shininess", 30.0f);
         backroomsShader->setVec3("dirLight.direction", glm::vec3(-0.2f, -1.0f, -0.3f));
 
-        // Relleno global bajo (lit se ve bien; dark sigue negro porque no hay point lights ON)
-        backroomsShader->setVec3("dirLight.ambient", glm::vec3(0.010f, 0.009f, 0.008f));
-        backroomsShader->setVec3("dirLight.diffuse", glm::vec3(0.028f, 0.026f, 0.022f));
-        backroomsShader->setVec3("dirLight.specular", glm::vec3(0.04f, 0.04f, 0.035f));
+        // Relleno global bajo: lit vive de point lights; dark no se "grisácea" por ambient
+        backroomsShader->setVec3("dirLight.ambient", glm::vec3(0.006f, 0.0055f, 0.0045f));
+        backroomsShader->setVec3("dirLight.diffuse", glm::vec3(0.022f, 0.020f, 0.016f));
+        backroomsShader->setVec3("dirLight.specular", glm::vec3(0.03f, 0.03f, 0.025f));
         int lightIndex = 0;
 
         // Preferir luces ENCENDIDAS cercanas (no gastar slots en isOn=false)
@@ -1708,10 +1723,11 @@ int main() {
             size_t i = nearLightIndices[si];
             std::string base = "pointLights[" + std::to_string(lightIndex) + "].";
             backroomsShader->setVec3(base + "position", ceilingLights[i].position);
-            // Atenuacion: suave pero no tan "infinita" (evita acumular blanco al final del pasillo)
+            // Alcance MAS CORTO: lit sigue brillante cerca; dark rooms no se rellenan
+            // desde el pasillo de al lado (antes la luz viajaba demasiado y "no habia dark").
             backroomsShader->setFloat(base + "constant", 1.0f);
-            backroomsShader->setFloat(base + "linear", 0.048f);
-            backroomsShader->setFloat(base + "quadratic", 0.0055f);
+            backroomsShader->setFloat(base + "linear", 0.085f);
+            backroomsShader->setFloat(base + "quadratic", 0.018f);
 
             float minDistance = 1e9f;
             for (const Instance& demon : demonInstances)
@@ -1724,12 +1740,11 @@ int main() {
             if (minDistance < 15.0f)
                 monsterFactor = glm::clamp((minDistance - 4.0f) / 11.0f, 0.12f, 1.0f);
 
-            // Lit agradable; el soft-knee del shader evita el flash blanco al acercarte
-            glm::vec3 baseColor(0.96f, 0.93f, 0.86f);
-            glm::vec3 diffuse = baseColor * 0.46f * monsterFactor;
-            glm::vec3 specular = baseColor * 0.07f * monsterFactor;
-            // Ambient moderado (0.055 * 40 luces reventaba paredes)
-            glm::vec3 ambient = baseColor * 0.028f * monsterFactor;
+            // Diffuse alto cerca de la lampara (lit legible); ambient bajo = mas sombra/volumen
+            glm::vec3 baseColor(0.97f, 0.94f, 0.86f);
+            glm::vec3 diffuse = baseColor * 0.62f * monsterFactor;
+            glm::vec3 specular = baseColor * 0.045f * monsterFactor;
+            glm::vec3 ambient = baseColor * 0.010f * monsterFactor;
 
             // Fade SOLO muy lejos (antes a ~72u se notaba un "charco" que te seguia).
             // Hasta ~150u la luz va a full; luego cae suave hasta el radio de stream.
