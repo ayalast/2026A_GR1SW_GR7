@@ -570,8 +570,7 @@ std::vector<Instance> generatePhoneBooths(const AABB& roomBounds, const AABB& bo
 // FUNCIONES DE DIBUJADO
 // ============================================================================
 
-void drawPlanarShadows(Shader& shadowShader, Model& model, const std::vector<Instance>& instances, float floorY, glm::vec3 lightDir, bool firstMeshOnly = false, float maxDist = 1e9f,
-    bool flashOn = false, const glm::vec3& flashPos = glm::vec3(0.0f), const glm::vec3& flashDir = glm::vec3(0.0f, 0.0f, -1.0f))
+void drawPlanarShadows(Shader& shadowShader, Model& model, const std::vector<Instance>& instances, float floorY, glm::vec3 lightDir, bool firstMeshOnly = false, float maxDist = 1e9f)
 {
     // Crear la matriz de proyección de sombra plana para GLM (Column-Major)
     glm::mat4 shadowMat(1.0f);
@@ -589,32 +588,16 @@ void drawPlanarShadows(Shader& shadowShader, Model& model, const std::vector<Ins
     shadowMat[3][1] = floorY + 0.002f; // Offset milimétrico para evitar Z-Fighting (parpadeo de texturas)
     shadowMat[3][2] = floorY * (lightDir.z / lightDir.y);
 
-    const glm::vec3 fdir = glm::length(flashDir) > 1e-4f ? glm::normalize(flashDir) : glm::vec3(0, 0, -1);
-    const float cosWide = std::cos(glm::radians(48.0f)); // cono ancho para omitir sombra
-
     for (const Instance& instance : instances)
     {
         if (distXZ(camera.Position, instance.position) > maxDist)
             continue;
 
-        // Si el objeto esta en el haz de la linterna, no dibujar su sombra plana
-        if (flashOn)
-        {
-            const glm::vec3 aim = instance.position + glm::vec3(0.0f, 0.4f, 0.0f);
-            const glm::vec3 to = aim - flashPos;
-            const float d = glm::length(to);
-            if (d > 0.05f && d < 32.0f)
-            {
-                const float theta = glm::dot(to / d, fdir);
-                if (theta > cosWide)
-                    continue;
-            }
-        }
-
         // Matriz de transformación original de la instancia de objeto
         glm::mat4 modelMat = buildInstanceMatrix(instance);
 
         // La matriz final combina la proyección de sombra con la posición del objeto
+        // El fade por linterna es por fragmento en basico.fs (FragPos en el suelo)
         shadowShader.setMat4("model", shadowMat * modelMat);
 
         if (firstMeshOnly)
@@ -2009,18 +1992,23 @@ int main() {
             drawInstances(*backroomsShader, *publicPhoneBoothModel, boothInstances, false, STREAM_DRAW_RADIUS);
 
         // ============================================================================
-        // === SOMBRAS PLANAS (solo si la linterna esta OFF) ===
-        // Con F ON la linterna es la luz dominante: los blobs proyectados por un
-        // "sol" falso no se borraban bien y se veian sobre el haz (telefono/escritorio).
+        // === SOMBRAS PLANAS ===
+        // Siempre se dibujan. Con F ON, basico.fs baja alpha solo DENTRO del cono
+        // de la linterna (mismo spot que backrooms.fs); fuera del circulo la sombra queda.
         // ============================================================================
-        if (!flashlightOn)
         {
             glm::vec3 lightDirection(-0.2f, -1.0f, -0.3f);
 
             cubeShader->use();
             cubeShader->setMat4("projection", projection);
             cubeShader->setMat4("view", view);
-            cubeShader->setBool("flashlightOn", false);
+            cubeShader->setBool("flashlightOn", flashlightOn);
+            cubeShader->setVec3("flashPos", flashPos);
+            cubeShader->setVec3("flashDir", eyeFront);
+            // Mismos angulos que spotLight del mundo (circulo de luz)
+            cubeShader->setFloat("flashCutOff", glm::cos(glm::radians(11.5f)));
+            cubeShader->setFloat("flashOuterCutOff", glm::cos(glm::radians(19.0f)));
+            cubeShader->setFloat("flashRange", 32.0f);
 
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
