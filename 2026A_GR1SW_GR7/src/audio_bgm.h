@@ -2,20 +2,28 @@
 
 // Musica de fondo + SFX cortos (miniaudio). No bloquea el render loop.
 //
-// Modos BGM:
-//   Menu/carga: loop continuo a volumen "lejos".
-//   Juego: ~mitad de volumen + rachas aleatorias (estilo Minecraft).
+// Mezcla de volumen (0..1):
+//   Master * Music  -> BGM
+//   Master * Sfx    -> pasos, linterna, telefono, voces, proximidad
 
 bool AudioBgm_Init();
 void AudioBgm_Shutdown();
 
 // path relativo al working directory (ej. "sounds/S1.mp3")
-// volume: 0.0 .. 1.0  (carga/menu ~0.045)
+// volume: 0.0 .. 1.0  (carga/menu ~0.045) — se multiplica por master*music
 bool AudioBgm_PlayLoop(const char* path, float volume);
 
-void AudioBgm_SetVolume(float volume);
+void AudioBgm_SetVolume(float volume); // volumen lineal directo al BGM (interno)
 void AudioBgm_Stop();
 bool AudioBgm_IsPlaying();
+
+// Sliders de pausa (0..1). Actualizan BGM en vivo si esta sonando.
+void AudioBgm_SetMasterVolume(float v);
+void AudioBgm_SetMusicVolume(float v);
+void AudioBgm_SetSfxVolume(float v);
+float AudioBgm_GetMasterVolume();
+float AudioBgm_GetMusicVolume();
+float AudioBgm_GetSfxVolume();
 
 // Al pulsar COMENZAR: baja volumen a la mitad y activa silencios/rachas.
 void AudioBgm_EnterGameAmbient();
@@ -23,23 +31,22 @@ void AudioBgm_EnterGameAmbient();
 void AudioBgm_EnterMenuLoop();
 
 // Llamar cada frame con deltaTime (segundos).
-// Si gameActive=true, actualiza tambien llamadas de telefono lejanas.
+// Si gameActive=true, actualiza tambien llamadas de telefono / voces lejanas.
 void AudioBgm_Update(float deltaTime, bool gameActive = false);
 
-// SFX one-shot (ej. linterna on/off). Misma pista se puede re-disparar.
+// SFX one-shot (ej. linterna on/off). volume se multiplica por master*sfx.
 bool AudioBgm_PlaySfx(const char* path, float volume = 0.85f);
 
-// Telefono a lo lejos: path del ring (un solo tono). En juego suena 4-6 rings
-// por "llamada" y luego silencio largo aleatorio.
+// Telefono a lo lejos
 void AudioBgm_PhoneRingSetPath(const char* path);
-void AudioBgm_PhoneRingReset(); // al entrar al juego / salir
+void AudioBgm_PhoneRingReset();
 
-// Voces lejanas (3 pistas con FX). Reproduccion aleatoria a volumen muy bajo.
+// Voces lejanas (3 pistas con FX)
 void AudioBgm_DistantVoicesSet(const char* path0, const char* path1, const char* path2);
 void AudioBgm_DistantVoicesReset();
 
-// Loop de proximidad (monstruo). Cargar una vez; cada frame setear volumen 0..1.
-// El archivo suele ser muy fuerte: usa volumen max muy bajo (ej. 0.04).
+// Loop de proximidad (monstruo)
 bool AudioBgm_ProximityLoad(const char* path);
-void AudioBgm_ProximitySetVolume(float volume); // 0 = silencio (sigue en loop o se pausa)
+// volume 0..1 se multiplica por master*sfx
+void AudioBgm_ProximitySetVolume(float volume);
 void AudioBgm_ProximityStop();

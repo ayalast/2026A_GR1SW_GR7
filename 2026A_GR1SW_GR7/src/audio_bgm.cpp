@@ -25,8 +25,33 @@ static bool      g_proxReady = false;
 static bool      g_proxPlaying = false;
 
 static char  g_path[512] = {};
-static float g_menuVolume = 0.045f;
-static float g_gameVolume = 0.0225f; // mitad del volumen de carga/menu
+static float g_menuVolume = 0.045f;   // volumen base menu (antes de master*music)
+static float g_gameVolume = 0.0225f;  // volumen base juego (antes de master*music)
+
+// Mezcla UI (0..1). Defaults en 1 = comportamiento original * base.
+static float g_masterVol = 1.0f;
+static float g_musicVol  = 1.0f;
+static float g_sfxVol    = 1.0f;
+
+static float clamp01(float v)
+{
+    if (v < 0.0f) return 0.0f;
+    if (v > 1.0f) return 1.0f;
+    return v;
+}
+
+static float effectiveSfx(float localVol)
+{
+    return clamp01(localVol) * g_masterVol * g_sfxVol;
+}
+
+static void applyBgmVolumeNow(float baseLinear)
+{
+    if (!g_soundReady)
+        return;
+    float v = clamp01(baseLinear) * g_masterVol * g_musicVol;
+    ma_sound_set_volume(&g_bgm, v);
+}
 
 enum class BgmMode
 {
@@ -61,7 +86,7 @@ static const float g_phoneRingGap = 2.8f;  // segundos entre rings (si el mp3 es
 static char  g_voicePaths[3][512] = {};
 static int   g_voiceCount = 0;
 static float g_voiceSilenceLeft = 35.0f;
-static const float g_voiceVolume = 0.012f; // muy lejano
+static const float g_voiceVolume = 0.045f; // lejano pero audible (antes 0.012 inaudible)
 
 static float randRange(float lo, float hi)
 {
@@ -98,7 +123,7 @@ static void beginFadeOut()
     g_fadeOutStartVol = g_gameVolume;
     // Fade un poco mas largo si la racha fue larga (suave)
     g_fadeOutDuration = randRange(3.5f, 5.5f);
-    ma_sound_set_volume(&g_bgm, g_fadeOutStartVol);
+    applyBgmVolumeNow(g_fadeOutStartVol);
     std::cout << "[Audio] Fade-out ambient ~" << g_fadeOutDuration << "s\n";
 }
 
@@ -138,11 +163,10 @@ static void startSound(float volume, ma_bool32 looping, bool randomOffset)
     if (!ensureSoundLoaded())
         return;
 
-    if (volume < 0.0f) volume = 0.0f;
-    if (volume > 1.0f) volume = 1.0f;
+    volume = clamp01(volume);
 
     ma_sound_set_looping(&g_bgm, looping);
-    ma_sound_set_volume(&g_bgm, volume);
+    ma_sound_set_volume(&g_bgm, volume * g_masterVol * g_musicVol);
 
     ma_uint64 seekFrame = 0;
     if (randomOffset)
@@ -254,16 +278,14 @@ bool AudioBgm_PlayLoop(const char* path, float volume)
     std::strncpy(g_path, path, sizeof(g_path) - 1);
     g_path[sizeof(g_path) - 1] = '\0';
 #endif
-    g_menuVolume = volume;
-    g_gameVolume = volume * 0.5f;
+    g_menuVolume = clamp01(volume);
+    g_gameVolume = g_menuVolume * 0.5f;
 
     if (!ensureSoundLoaded())
         return false;
 
     ma_sound_set_looping(&g_bgm, MA_TRUE);
-    if (volume < 0.0f) volume = 0.0f;
-    if (volume > 1.0f) volume = 1.0f;
-    ma_sound_set_volume(&g_bgm, volume);
+    ma_sound_set_volume(&g_bgm, g_menuVolume * g_masterVol * g_musicVol);
 
     ma_result result = ma_sound_start(&g_bgm);
     if (result != MA_SUCCESS)
@@ -282,12 +304,42 @@ bool AudioBgm_PlayLoop(const char* path, float volume)
 
 void AudioBgm_SetVolume(float volume)
 {
-    if (!g_soundReady)
-        return;
-    if (volume < 0.0f) volume = 0.0f;
-    if (volume > 1.0f) volume = 1.0f;
-    ma_sound_set_volume(&g_bgm, volume);
+    applyBgmVolumeNow(volume);
 }
+
+void AudioBgm_SetMasterVolume(float v)
+{
+    g_masterVol = clamp01(v);
+    // Reaplicar BGM si suena
+    if (g_soundReady && ma_sound_is_playing(&g_bgm) == MA_TRUE)
+    {
+        if (g_ambientPhase == AmbientPhase::FadingOut)
+        {
+            const float t = (g_fadeOutDuration > 1e-3f) ? (g_fadeOutTimer / g_fadeOutDuration) : 1.0f;
+            const float u = (t >= 1.0f) ? 1.0f : (t * t);
+            applyBgmVolumeNow(g_fadeOutStartVol * (1.0f - u));
+        }
+        else if (g_mode == BgmMode::MenuLoop)
+            applyBgmVolumeNow(g_menuVolume);
+        else
+            applyBgmVolumeNow(g_gameVolume);
+    }
+}
+
+void AudioBgm_SetMusicVolume(float v)
+{
+    g_musicVol = clamp01(v);
+    AudioBgm_SetMasterVolume(g_masterVol); // reusa reaplicacion
+}
+
+void AudioBgm_SetSfxVolume(float v)
+{
+    g_sfxVol = clamp01(v);
+}
+
+float AudioBgm_GetMasterVolume() { return g_masterVol; }
+float AudioBgm_GetMusicVolume()  { return g_musicVol; }
+float AudioBgm_GetSfxVolume()    { return g_sfxVol; }
 
 void AudioBgm_Stop()
 {
@@ -370,14 +422,18 @@ void AudioBgm_DistantVoicesSet(const char* path0, const char* path1, const char*
 #endif
         g_voiceCount++;
     }
-    g_voiceSilenceLeft = randRange(40.0f, 90.0f);
+    // Primera voz no tarda tanto (para notar que existen)
+    g_voiceSilenceLeft = randRange(8.0f, 18.0f);
     std::cout << "[Audio] Voces lejanas: " << g_voiceCount
-              << " pistas, vol=" << g_voiceVolume << "\n";
+              << " pistas, vol=" << g_voiceVolume
+              << " (primera en ~" << g_voiceSilenceLeft << "s)\n";
+    for (int i = 0; i < g_voiceCount; ++i)
+        std::cout << "  [" << i << "] " << g_voicePaths[i] << "\n";
 }
 
 void AudioBgm_DistantVoicesReset()
 {
-    g_voiceSilenceLeft = randRange(45.0f, 100.0f);
+    g_voiceSilenceLeft = randRange(10.0f, 22.0f);
 }
 
 static void updatePhoneRing(float deltaTime)
@@ -427,10 +483,11 @@ static void updateDistantVoices(float deltaTime)
     const int idx = std::rand() % g_voiceCount;
     // Pitch un poco mas grave / variable (mas inquietante)
     // AudioBgm_PlaySfx no expone pitch para voces; volumen muy bajo basta + FX en archivo
-    AudioBgm_PlaySfx(g_voicePaths[idx], g_voiceVolume);
-    g_voiceSilenceLeft = randRange(35.0f, 110.0f);
-    std::cout << "[Audio] Voz lejana #" << (idx + 1)
-              << "  proxima en ~" << g_voiceSilenceLeft << "s\n";
+    if (!AudioBgm_PlaySfx(g_voicePaths[idx], g_voiceVolume))
+        std::cout << "[Audio] FALLO voz lejana: " << g_voicePaths[idx] << "\n";
+    else
+        std::cout << "[Audio] Voz lejana #" << (idx + 1) << " OK\n";
+    g_voiceSilenceLeft = randRange(28.0f, 85.0f);
 }
 
 void AudioBgm_Update(float deltaTime, bool gameActive)
@@ -486,7 +543,7 @@ void AudioBgm_Update(float deltaTime, bool gameActive)
         const float u = (t >= 1.0f) ? 1.0f : (t * t);
         const float vol = g_fadeOutStartVol * (1.0f - u);
         if (g_soundReady)
-            ma_sound_set_volume(&g_bgm, (vol > 0.0f) ? vol : 0.0f);
+            applyBgmVolumeNow((vol > 0.0f) ? vol : 0.0f);
 
         if (t >= 1.0f || !g_soundReady || ma_sound_is_playing(&g_bgm) != MA_TRUE)
         {
@@ -535,8 +592,7 @@ bool AudioBgm_PlaySfx(const char* path, float volume)
 
     g_sfxReady[slot] = true;
 
-    if (volume < 0.0f) volume = 0.0f;
-    if (volume > 1.0f) volume = 1.0f;
+    volume = effectiveSfx(volume);
     ma_sound_set_looping(&g_sfx[slot], MA_FALSE);
     ma_sound_set_volume(&g_sfx[slot], volume);
 
@@ -614,11 +670,10 @@ void AudioBgm_ProximitySetVolume(float volume)
     if (!g_proxReady)
         return;
 
-    if (volume < 0.0f) volume = 0.0f;
-    if (volume > 1.0f) volume = 1.0f;
+    volume = effectiveSfx(volume);
 
     // Umbral muy bajo: el archivo es desproporcionadamente fuerte
-    const float startThreshold = 0.0008f;
+    const float startThreshold = 0.0004f;
 
     if (volume < startThreshold)
     {

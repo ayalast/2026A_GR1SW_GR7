@@ -144,6 +144,9 @@ static bool uiHitQuaternaryButton(double mx, double my)
 // true  = modo NEGRO TOTAL: cero lamparas en todo el mapa (solo linterna)
 static bool lightsBlackoutMode = false;
 
+// Sliders de volumen en pausa (0=none, 1=master, 2=music, 3=sfx)
+static int g_volDrag = 0;
+
 static float distXZ(const glm::vec3& a, const glm::vec3& b)
 {
     float dx = a.x - b.x;
@@ -568,7 +571,8 @@ std::vector<Instance> generatePhoneBooths(const AABB& roomBounds, const AABB& bo
 // FUNCIONES DE DIBUJADO
 // ============================================================================
 
-void drawPlanarShadows(Shader& shadowShader, Model& model, const std::vector<Instance>& instances, float floorY, glm::vec3 lightDir, bool firstMeshOnly = false, float maxDist = 1e9f)
+void drawPlanarShadows(Shader& shadowShader, Model& model, const std::vector<Instance>& instances, float floorY, glm::vec3 lightDir, bool firstMeshOnly = false, float maxDist = 1e9f,
+    bool flashOn = false, const glm::vec3& flashPos = glm::vec3(0.0f), const glm::vec3& flashDir = glm::vec3(0.0f, 0.0f, -1.0f))
 {
     // Crear la matriz de proyección de sombra plana para GLM (Column-Major)
     glm::mat4 shadowMat(1.0f);
@@ -586,10 +590,27 @@ void drawPlanarShadows(Shader& shadowShader, Model& model, const std::vector<Ins
     shadowMat[3][1] = floorY + 0.002f; // Offset milimétrico para evitar Z-Fighting (parpadeo de texturas)
     shadowMat[3][2] = floorY * (lightDir.z / lightDir.y);
 
+    const glm::vec3 fdir = glm::length(flashDir) > 1e-4f ? glm::normalize(flashDir) : glm::vec3(0, 0, -1);
+    const float cosWide = std::cos(glm::radians(48.0f)); // cono ancho para omitir sombra
+
     for (const Instance& instance : instances)
     {
         if (distXZ(camera.Position, instance.position) > maxDist)
             continue;
+
+        // Si el objeto esta en el haz de la linterna, no dibujar su sombra plana
+        if (flashOn)
+        {
+            const glm::vec3 aim = instance.position + glm::vec3(0.0f, 0.4f, 0.0f);
+            const glm::vec3 to = aim - flashPos;
+            const float d = glm::length(to);
+            if (d > 0.05f && d < 32.0f)
+            {
+                const float theta = glm::dot(to / d, fdir);
+                if (theta > cosWide)
+                    continue;
+            }
+        }
 
         // Matriz de transformación original de la instancia de objeto
         glm::mat4 modelMat = buildInstanceMatrix(instance);
@@ -1422,12 +1443,13 @@ int main() {
         // Aviso de proximidad (loop; volumen por distancia — el mp3 es muy fuerte)
         if (!AudioBgm_ProximityLoad("sounds/entity_proximity.mp3"))
             std::cout << "[Audio] Aviso: no se cargo entity_proximity.mp3\n";
-        AudioBgm_PhoneRingSetPath("sounds/phone_ring.mp3");
-        AudioBgm_DistantVoicesSet(
-            "sounds/voice_distant_1.ogg",
-            "sounds/voice_distant_2.ogg",
-            "sounds/voice_distant_3.ogg");
     }
+    // Telefono + voces: siempre (aunque falle carga de entidad)
+    AudioBgm_PhoneRingSetPath("sounds/phone_ring.mp3");
+    AudioBgm_DistantVoicesSet(
+        "sounds/voice_distant_1.ogg",
+        "sounds/voice_distant_2.ogg",
+        "sounds/voice_distant_3.ogg");
     progressBase += W_DEMON;
     if (!drawSplashFrame("Backrooms - Entidad lista", progressBase)) { AudioBgm_Shutdown(); glfwTerminate(); return 0; }
 
@@ -1688,6 +1710,102 @@ int main() {
                     uiTex = menuPauseTex;
             }
             drawFullscreenTex(uiTex, 0.0f, 1.0f, true);
+
+            // --- Sliders de volumen (solo pausa), estilo barra dorada ---
+            if (appState == AppState::Paused)
+            {
+                // NDC: y negativo = parte inferior. Tracks horizontales.
+                // Mouse GLFW: y=0 arriba -> ny 0..1; NDC y = 1 - 2*ny
+                auto nyToNdc = [](float ny) { return 1.0f - 2.0f * ny; };
+                auto ndcToNy = [](float yNdc) { return (1.0f - yNdc) * 0.5f; };
+
+                struct Slider {
+                    const char* label;
+                    float ny; // centro vertical 0..1 (top-origin)
+                    float* unused;
+                    int id;
+                    float (*getter)();
+                    void (*setter)(float);
+                };
+                // Valores se leen de AudioBgm cada frame
+                const float trackX0 = 0.28f, trackX1 = 0.72f; // norm x
+                const float trackHalfH = 0.012f;
+
+                auto drawSlider = [&](float ny, float value01, unsigned int fillTex, unsigned int bgTex) {
+                    value01 = std::max(0.0f, std::min(1.0f, value01));
+                    const float yNdc = nyToNdc(ny);
+                    const float x0 = trackX0 * 2.0f - 1.0f;
+                    const float x1 = trackX1 * 2.0f - 1.0f;
+                    const float y0 = yNdc - trackHalfH * 2.0f; // approx
+                    const float y1 = yNdc + trackHalfH * 2.0f;
+                    drawNdcTexturedQuad(x0, y0, x1, y1, bgTex, 0, 0, 1, 1, 0.85f);
+                    const float xf = x0 + (x1 - x0) * value01;
+                    if (xf > x0 + 0.002f)
+                        drawNdcTexturedQuad(x0, y0, xf, y1, fillTex, 0, 0, 1, 1, 1.0f);
+                    // knob
+                    const float kw = 0.018f;
+                    drawNdcTexturedQuad(xf - kw, y0 - 0.008f, xf + kw, y1 + 0.008f, fillTex, 0, 0, 1, 1, 1.0f);
+                };
+
+                // Drag continuo mientras el boton se mantiene
+                if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS)
+                {
+                    double mx = 0.0, my = 0.0;
+                    glfwGetCursorPos(window, &mx, &my);
+                    int winW = 0, winH = 0, fbW = 0, fbH = 0;
+                    glfwGetWindowSize(window, &winW, &winH);
+                    glfwGetFramebufferSize(window, &fbW, &fbH);
+                    if (winW > 0 && winH > 0)
+                    {
+                        mx = mx * (double)fbW / (double)winW;
+                        my = my * (double)fbH / (double)winH;
+                    }
+                    const float nx = (float)(mx / (double)SCR_WIDTH);
+                    const float ny = (float)(my / (double)SCR_HEIGHT);
+
+                    auto hitTrack = [&](float trackNy) -> bool {
+                        return nx >= trackX0 && nx <= trackX1 &&
+                               std::abs(ny - trackNy) < 0.028f;
+                    };
+                    auto setFromNx = [&](void (*setter)(float)) {
+                        float t = (nx - trackX0) / (trackX1 - trackX0);
+                        if (t < 0.f) t = 0.f;
+                        if (t > 1.f) t = 1.f;
+                        setter(t);
+                    };
+
+                    // Inicio de drag
+                    if (g_volDrag == 0)
+                    {
+                        if (hitTrack(0.80f)) g_volDrag = 1;
+                        else if (hitTrack(0.86f)) g_volDrag = 2;
+                        else if (hitTrack(0.92f)) g_volDrag = 3;
+                    }
+                    if (g_volDrag == 1) setFromNx(AudioBgm_SetMasterVolume);
+                    else if (g_volDrag == 2) setFromNx(AudioBgm_SetMusicVolume);
+                    else if (g_volDrag == 3) setFromNx(AudioBgm_SetSfxVolume);
+                }
+                else
+                {
+                    g_volDrag = 0;
+                }
+
+                // Etiquetas en el titulo de la ventana (sin fuente 2D extra)
+                {
+                    char t[192];
+                    std::snprintf(t, sizeof(t),
+                        "Pausa | Master %d%%  Musica %d%%  Efectos %d%%",
+                        (int)std::round(AudioBgm_GetMasterVolume() * 100.f),
+                        (int)std::round(AudioBgm_GetMusicVolume() * 100.f),
+                        (int)std::round(AudioBgm_GetSfxVolume() * 100.f));
+                    glfwSetWindowTitle(window, t);
+                }
+
+                drawSlider(0.80f, AudioBgm_GetMasterVolume(), barFillTex, barBgTex);
+                drawSlider(0.86f, AudioBgm_GetMusicVolume(), barFillTex, barBgTex);
+                drawSlider(0.92f, AudioBgm_GetSfxVolume(), barFillTex, barBgTex);
+            }
+
             glfwSwapBuffers(window);
             glfwPollEvents();
             continue;
@@ -1905,7 +2023,7 @@ int main() {
         cubeShader->setVec3("flashDir", eyeFront);
         cubeShader->setFloat("flashCutOff", glm::cos(glm::radians(11.5f)));
         cubeShader->setFloat("flashOuterCutOff", glm::cos(glm::radians(19.0f)));
-        cubeShader->setFloat("flashRange", 28.0f);
+        cubeShader->setFloat("flashRange", 40.0f);
 
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -1918,15 +2036,15 @@ int main() {
         cubeShader->setVec4("cubeColor", glm::vec4(0.0f, 0.0f, 0.0f, 0.50f));
 
         if (officeFurnitureModel)
-            drawPlanarShadows(*cubeShader, *officeFurnitureModel, officeInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS);
+            drawPlanarShadows(*cubeShader, *officeFurnitureModel, officeInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS, flashlightOn, flashPos, eyeFront);
         if (oldPaperBoxesModel)
-            drawPlanarShadows(*cubeShader, *oldPaperBoxesModel, boxesInstances, floorY, lightDirection, true, STREAM_SHADOW_RADIUS);
+            drawPlanarShadows(*cubeShader, *oldPaperBoxesModel, boxesInstances, floorY, lightDirection, true, STREAM_SHADOW_RADIUS, flashlightOn, flashPos, eyeFront);
         if (monsterAlienModel)
-            drawPlanarShadows(*cubeShader, *monsterAlienModel, demonInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS);
+            drawPlanarShadows(*cubeShader, *monsterAlienModel, demonInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS, flashlightOn, flashPos, eyeFront);
         if (sciFiComputerModel)
-            drawPlanarShadows(*cubeShader, *sciFiComputerModel, computerInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS);
+            drawPlanarShadows(*cubeShader, *sciFiComputerModel, computerInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS, flashlightOn, flashPos, eyeFront);
         if (publicPhoneBoothModel)
-            drawPlanarShadows(*cubeShader, *publicPhoneBoothModel, boothInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS);
+            drawPlanarShadows(*cubeShader, *publicPhoneBoothModel, boothInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS, flashlightOn, flashPos, eyeFront);
 
         glDepthMask(GL_TRUE);
         glDisable(GL_STENCIL_TEST);
@@ -2117,7 +2235,7 @@ void processInput(GLFWwindow* window)
                     (prevSwaySin <= 0.0f && swaySin > 0.0f) ||
                     (prevSwaySin >= 0.0f && swaySin < 0.0f);
                 if (crossed)
-                    AudioBgm_PlaySfx("sounds/footstep.wav", 0.275f); // mitad del volumen anterior
+                    AudioBgm_PlaySfx("sounds/footstep.wav", 0.1375f); // mitad otra vez (antes 0.275)
             }
             if (!playerIsWalking)
                 prevSwaySin = 0.0f;
