@@ -39,11 +39,15 @@ static BgmMode g_mode = BgmMode::Off;
 enum class AmbientPhase
 {
     Silent,
-    Playing
+    Playing,
+    FadingOut
 };
 static AmbientPhase g_ambientPhase = AmbientPhase::Silent;
 static float g_ambientTimer = 0.0f;
 static float g_ambientNext  = 0.0f;
+static float g_fadeOutDuration = 4.5f; // desvanecimiento al acabar la racha
+static float g_fadeOutTimer = 0.0f;
+static float g_fadeOutStartVol = 0.0f;
 
 // Telefono lejano: un archivo = 1 ring; varias repeticiones = 1 "llamada"
 static char  g_phonePath[512] = {};
@@ -70,6 +74,7 @@ static void scheduleSilence()
     g_ambientPhase = AmbientPhase::Silent;
     g_ambientTimer = 0.0f;
     g_ambientNext  = randRange(25.0f, 90.0f);
+    g_fadeOutTimer = 0.0f;
 }
 
 static void schedulePlayBurst()
@@ -78,6 +83,23 @@ static void schedulePlayBurst()
     g_ambientTimer = 0.0f;
     // Al menos 2-3 min de cancion por racha (antes ~22-70s y siempre desde el inicio)
     g_ambientNext  = randRange(120.0f, 185.0f);
+    g_fadeOutTimer = 0.0f;
+}
+
+static void beginFadeOut()
+{
+    if (!g_soundReady)
+    {
+        scheduleSilence();
+        return;
+    }
+    g_ambientPhase = AmbientPhase::FadingOut;
+    g_fadeOutTimer = 0.0f;
+    g_fadeOutStartVol = g_gameVolume;
+    // Fade un poco mas largo si la racha fue larga (suave)
+    g_fadeOutDuration = randRange(3.5f, 5.5f);
+    ma_sound_set_volume(&g_bgm, g_fadeOutStartVol);
+    std::cout << "[Audio] Fade-out ambient ~" << g_fadeOutDuration << "s\n";
 }
 
 static bool ensureSoundLoaded()
@@ -439,14 +461,38 @@ void AudioBgm_Update(float deltaTime, bool gameActive)
                       << g_gameVolume << ", 2-3 min, seek random)\n";
         }
     }
-    else
+    else if (g_ambientPhase == AmbientPhase::Playing)
     {
         const bool stillOn = g_soundReady && (ma_sound_is_playing(&g_bgm) == MA_TRUE);
-        if (g_ambientTimer >= g_ambientNext || !stillOn)
+        // Iniciar fade un poco antes del fin de racha, o si el stream se corto
+        const float fadeLead = g_fadeOutDuration;
+        if (!stillOn)
+        {
+            scheduleSilence();
+            std::cout << "[Audio] Silencio ambient ~" << g_ambientNext << "s\n";
+        }
+        else if (g_ambientTimer >= (g_ambientNext - fadeLead))
+        {
+            beginFadeOut();
+        }
+    }
+    else if (g_ambientPhase == AmbientPhase::FadingOut)
+    {
+        g_fadeOutTimer += deltaTime;
+        const float t = (g_fadeOutDuration > 1e-3f)
+            ? (g_fadeOutTimer / g_fadeOutDuration)
+            : 1.0f;
+        // Curva suave (ease-out): baja lento al principio, mas rapido al final
+        const float u = (t >= 1.0f) ? 1.0f : (t * t);
+        const float vol = g_fadeOutStartVol * (1.0f - u);
+        if (g_soundReady)
+            ma_sound_set_volume(&g_bgm, (vol > 0.0f) ? vol : 0.0f);
+
+        if (t >= 1.0f || !g_soundReady || ma_sound_is_playing(&g_bgm) != MA_TRUE)
         {
             stopSoundSoft();
             scheduleSilence();
-            std::cout << "[Audio] Silencio ambient ~" << g_ambientNext << "s\n";
+            std::cout << "[Audio] Silencio ambient (tras fade) ~" << g_ambientNext << "s\n";
         }
     }
 }
