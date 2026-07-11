@@ -73,8 +73,11 @@ public:
     void ProcessKeyboard(Camera_Movement direction, float deltaTime, CollisionManager colManager)
     {
         float velocity = MovementSpeed * deltaTime;
-        glm::vec3 XZFront(Front.x, 0.0f, Front.z);
-        glm::vec3 XZRight(Right.x, 0.0f, Right.z);
+        // Movimiento SOLO en el plano del suelo (ignora Pitch).
+        // Si se usa Front.xz, al mirar techo/suelo cos(Pitch)~0 y W/S casi no mueven.
+        const float yawR = glm::radians(Yaw);
+        const glm::vec3 XZFront(std::cos(yawR), 0.0f, std::sin(yawR));
+        const glm::vec3 XZRight(-std::sin(yawR), 0.0f, std::cos(yawR));
         glm::vec3 movement(0.0f);
 
         if (direction == FORWARD)
