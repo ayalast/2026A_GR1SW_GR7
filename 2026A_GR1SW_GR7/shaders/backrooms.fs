@@ -150,8 +150,8 @@ void main()
         result *= (1.0 - ceilExtinct * 0.88);
     }
 
-    // Fill bajo (look lit de antes)
-    if (!isCeiling)
+    // Fill: en blackout total no rellenar (negro puro sin linterna)
+    if (!isCeiling && !lightsBlackout)
     {
         float fill = isFloor ? 0.004 : 0.0035;
         result += albedo * fill;

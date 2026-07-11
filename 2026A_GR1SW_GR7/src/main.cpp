@@ -138,8 +138,8 @@ static bool uiHitQuaternaryButton(double mx, double my)
     return uiHitButtonAt(mx, my, 0.72);
 }
 
-// false = modo "luces encendidas" (commit 5818e14)
-// true  = modo "luces apagadas" / blackout por zonas (commit 0319d11)
+// false = modo CLARO (layout con zonas lit/dark tipo 0319 — el "oscuro bueno" de antes)
+// true  = modo NEGRO TOTAL: cero lamparas en todo el mapa (solo linterna)
 static bool lightsBlackoutMode = false;
 
 static float distXZ(const glm::vec3& a, const glm::vec3& b)
@@ -679,9 +679,11 @@ void addFurnitureCollisions(
 struct CeilingLight
 {
     glm::vec3 position;
-    bool onBright = true;   // modo "luces encendidas" (commit 5818e14)
-    bool onBlackout = true; // modo "luces apagadas" por zonas (commit 0319d11)
-    bool isOn = true;       // estado activo segun lightsBlackoutMode
+    // CLARO = layout con zonas (ex "modo oscuro" 0319): lit + bolsas dark
+    bool onClear = true;
+    // OSCURO total = todo el mapa sin techo (solo linterna)
+    bool onTotalBlack = false;
+    bool isOn = true;
 };
 
 static std::vector<CeilingLight>* g_ceilingLightsPtr = nullptr;
@@ -692,10 +694,11 @@ static void applyCeilingLightMode(std::vector<CeilingLight>& lights)
     int on = 0, off = 0;
     for (CeilingLight& cl : lights)
     {
-        cl.isOn = lightsBlackoutMode ? cl.onBlackout : cl.onBright;
+        // blackoutMode true = negro total; false = modo claro (zonas 0319)
+        cl.isOn = lightsBlackoutMode ? cl.onTotalBlack : cl.onClear;
         if (cl.isOn) ++on; else ++off;
     }
-    std::cout << "[Light] Modo " << (lightsBlackoutMode ? "APAGADO (0319d11 zonas dark)" : "ENCENDIDO (5818e14 lit)")
+    std::cout << "[Light] Modo " << (lightsBlackoutMode ? "NEGRO TOTAL (solo linterna)" : "CLARO (zonas lit/dark)")
               << " -> ON=" << on << " OFF=" << off << "\n";
 }
 
@@ -704,32 +707,29 @@ static void toggleLightsBlackoutMode()
     lightsBlackoutMode = !lightsBlackoutMode;
     if (g_ceilingLightsPtr)
         applyCeilingLightMode(*g_ceilingLightsPtr);
-    std::cout << "[UI] Boton luces -> " << (lightsBlackoutMode ? "APAGAR activo (oscuras)" : "ENCENDER activo (claras)") << "\n";
+    std::cout << "[UI] Luces -> " << (lightsBlackoutMode ? "APAGADAS (mapa negro)" : "ENCENDIDAS (modo claro)") << "\n";
 }
 
 // ============================================================================
-// GENERAR LUCES DE TECHO — dos layouts (bright 5818e14 + blackout 0319d11)
+// GENERAR LUCES DE TECHO
+// Modo CLARO  = layout 0319 (zonas lit + dark locales)
+// Modo OSCURO = TODAS apagadas (negro total + linterna)
 // ============================================================================
 void findCeilingLights(const Model& model, const glm::vec3& worldOffset, std::vector<CeilingLight>& lights)
 {
     (void)model;
-    // Semilla fija: mismos layouts cada run (toggle solo cambia cual se usa)
-    std::mt19937 rngBright(20260710u);
-    std::mt19937 rngDark(20260710u);
+    std::mt19937 rng(20260710u);
     std::uniform_real_distribution<float> roll(0.0f, 1.0f);
 
-    // === VARIABLES DE CALIBRACIÓN (mismas del grupo) ===
     float offsetX = 2.9f;
     float offsetZ = -2.3f;
     float spacingX = 6.0f;
     float spacingZ = 8.0f;
-    // ==================================================
 
     float xMin = -182.4f + worldOffset.x;
     float xMax = 194.8f + worldOffset.x;
     float zMin = -185.7f + worldOffset.z;
     float zMax = 191.5f + worldOffset.z;
-
     float ceilY = 8.565f + worldOffset.y - 1.2f;
 
     using ZoneKey = std::pair<int, int>;
@@ -741,59 +741,29 @@ void findCeilingLights(const Model& model, const glm::vec3& worldOffset, std::ve
         }
     };
 
-    // --- Layout BRIGHT (5818e14): zonas ~28u, ~38% dark suave, casi todo legible ---
-    const float zoneBright = 28.0f;
-    auto keyBright = [zoneBright](float x, float z) -> ZoneKey {
-        return { static_cast<int>(std::floor(x / zoneBright)),
-                 static_cast<int>(std::floor(z / zoneBright)) };
+    // Modo CLARO = ex-oscuro 0319d11 (cuartos/pasillos dark con 0 tubos; resto lit)
+    const float zoneSize = 40.0f;
+    auto zoneKey = [zoneSize](float x, float z) -> ZoneKey {
+        return { static_cast<int>(std::floor(x / zoneSize)),
+                 static_cast<int>(std::floor(z / zoneSize)) };
     };
-    std::unordered_map<ZoneKey, bool, ZoneKeyHash> zoneIsDarkB;
-    for (float x = xMin + spacingX * 0.5f + offsetX; x < xMax; x += spacingX)
-        for (float z = zMin + spacingZ * 0.5f + offsetZ; z < zMax; z += spacingZ)
-        {
-            ZoneKey k = keyBright(x, z);
-            if (zoneIsDarkB.find(k) == zoneIsDarkB.end())
-                zoneIsDarkB[k] = roll(rngBright) < 0.38f;
-        }
-    std::unordered_map<ZoneKey, bool, ZoneKeyHash> zoneDarkB = zoneIsDarkB;
-    for (const auto& kv : zoneIsDarkB)
-    {
-        const int ix = kv.first.first, iz = kv.first.second;
-        int darkN = 0;
-        for (int dx = -1; dx <= 1; ++dx)
-            for (int dz = -1; dz <= 1; ++dz)
-            {
-                if (dx == 0 && dz == 0) continue;
-                auto it = zoneIsDarkB.find({ ix + dx, iz + dz });
-                if (it != zoneIsDarkB.end() && it->second) darkN++;
-            }
-        if (darkN >= 2) zoneDarkB[kv.first] = true;
-        else if (darkN == 0 && kv.second && roll(rngBright) < 0.45f)
-            zoneDarkB[kv.first] = false;
-    }
-
-    // --- Layout BLACKOUT (0319d11): cuartos/pasillos con 0 tubos en dark ---
-    const float zoneDark = 40.0f;
-    auto keyDark = [zoneDark](float x, float z) -> ZoneKey {
-        return { static_cast<int>(std::floor(x / zoneDark)),
-                 static_cast<int>(std::floor(z / zoneDark)) };
-    };
-    auto isDarkRoom0319 = [](int ix, int iz) -> bool {
+    auto isDarkRoom = [](int ix, int iz) -> bool {
         if ((ix + iz * 2) % 5 == 0) return true;
         if ((ix * 2 + iz) % 5 == 2) return true;
         if ((ix % 3 == 1) && (iz % 3 == 1)) return true;
         return false;
     };
-    std::unordered_map<ZoneKey, bool, ZoneKeyHash> zoneIsDarkD;
+
+    std::unordered_map<ZoneKey, bool, ZoneKeyHash> zoneIsDark;
     for (float x = xMin + spacingX * 0.5f + offsetX; x < xMax; x += spacingX)
         for (float z = zMin + spacingZ * 0.5f + offsetZ; z < zMax; z += spacingZ)
         {
-            ZoneKey k = keyDark(x, z);
-            if (zoneIsDarkD.find(k) == zoneIsDarkD.end())
-                zoneIsDarkD[k] = isDarkRoom0319(k.first, k.second);
+            ZoneKey k = zoneKey(x, z);
+            if (zoneIsDark.find(k) == zoneIsDark.end())
+                zoneIsDark[k] = isDarkRoom(k.first, k.second);
         }
-    std::unordered_map<ZoneKey, bool, ZoneKeyHash> zoneDarkD = zoneIsDarkD;
-    for (const auto& kv : zoneIsDarkD)
+    std::unordered_map<ZoneKey, bool, ZoneKeyHash> zoneDarkSmoothed = zoneIsDark;
+    for (const auto& kv : zoneIsDark)
     {
         if (!kv.second) continue;
         const int ix = kv.first.first, iz = kv.first.second;
@@ -802,14 +772,15 @@ void findCeilingLights(const Model& model, const glm::vec3& worldOffset, std::ve
         const int oz[4] = { 0, 0, 1, -1 };
         for (int i = 0; i < 4; ++i)
         {
-            auto it = zoneIsDarkD.find({ ix + ox[i], iz + oz[i] });
-            if (it != zoneIsDarkD.end() && it->second) darkOrtho++;
+            auto it = zoneIsDark.find({ ix + ox[i], iz + oz[i] });
+            if (it != zoneIsDark.end() && it->second) darkOrtho++;
         }
         if (darkOrtho == 0)
-            zoneDarkD[kv.first] = false;
+            zoneDarkSmoothed[kv.first] = false;
     }
 
     lights.clear();
+    int clearOn = 0;
     for (float x = xMin + spacingX * 0.5f + offsetX; x < xMax; x += spacingX)
     {
         for (float z = zMin + spacingZ * 0.5f + offsetZ; z < zMax; z += spacingZ)
@@ -817,35 +788,24 @@ void findCeilingLights(const Model& model, const glm::vec3& worldOffset, std::ve
             CeilingLight cl;
             cl.position = glm::vec3(x, ceilY, z);
 
-            // Bright (5818e14)
-            {
-                ZoneKey k = keyBright(x, z);
-                bool dark = zoneDarkB.count(k) && zoneDarkB[k];
-                cl.onBright = dark ? (roll(rngBright) < 0.04f) : (roll(rngBright) > 0.08f);
-            }
-            // Blackout (0319d11)
-            {
-                ZoneKey k = keyDark(x, z);
-                bool dark = zoneDarkD.count(k) && zoneDarkD[k];
-                cl.onBlackout = dark ? false : (roll(rngDark) > 0.08f);
-            }
+            ZoneKey k = zoneKey(x, z);
+            bool darkZone = zoneDarkSmoothed.count(k) && zoneDarkSmoothed[k];
+            // CLARO: dark zone = 0 tubos; lit = casi todas ON
+            cl.onClear = darkZone ? false : (roll(rng) > 0.08f);
+            // OSCURO TOTAL: ninguna lampara de techo
+            cl.onTotalBlack = false;
 
-            cl.isOn = lightsBlackoutMode ? cl.onBlackout : cl.onBright;
+            cl.isOn = lightsBlackoutMode ? cl.onTotalBlack : cl.onClear;
+            if (cl.onClear) clearOn++;
             lights.push_back(cl);
         }
     }
 
-    int onB = 0, onD = 0;
-    for (const CeilingLight& cl : lights)
-    {
-        if (cl.onBright) onB++;
-        if (cl.onBlackout) onD++;
-    }
-    std::cout << "Ceiling lights dual-layout: total=" << lights.size()
-              << " | bright(5818) ON~" << onB
-              << " | blackout(0319) ON~" << onD
-              << " | modo actual=" << (lightsBlackoutMode ? "APAGADO" : "ENCENDIDO") << "\n";
-    std::cout << "[Light] Pausa: boton APAGAR/PRENDER LUCES (o tecla L) alterna layouts.\n";
+    std::cout << "Ceiling lights: total=" << lights.size()
+              << " | modo CLARO ON~" << clearOn
+              << " | modo NEGRO=0 tubos en todo el mapa"
+              << " | actual=" << (lightsBlackoutMode ? "NEGRO" : "CLARO") << "\n";
+    std::cout << "[Light] Pausa: APAGAR LUCES = negro total (linterna). ENCENDER = modo claro con zonas.\n";
 }
 
 
@@ -1759,13 +1719,22 @@ int main() {
         backroomsShader->setBool("lightsBlackout", lightsBlackoutMode);
         backroomsShader->setVec3("dirLight.direction", glm::vec3(-0.2f, -1.0f, -0.3f));
 
-        // Relleno como la version "buena" (mayoria del mapa lit y legible)
-        backroomsShader->setVec3("dirLight.ambient", glm::vec3(0.010f, 0.009f, 0.008f));
-        backroomsShader->setVec3("dirLight.diffuse", glm::vec3(0.028f, 0.026f, 0.022f));
-        backroomsShader->setVec3("dirLight.specular", glm::vec3(0.04f, 0.04f, 0.035f));
+        // Negro total: casi sin relleno global. Claro: relleno suave habitual.
+        if (lightsBlackoutMode)
+        {
+            backroomsShader->setVec3("dirLight.ambient", glm::vec3(0.0f));
+            backroomsShader->setVec3("dirLight.diffuse", glm::vec3(0.0f));
+            backroomsShader->setVec3("dirLight.specular", glm::vec3(0.0f));
+        }
+        else
+        {
+            backroomsShader->setVec3("dirLight.ambient", glm::vec3(0.010f, 0.009f, 0.008f));
+            backroomsShader->setVec3("dirLight.diffuse", glm::vec3(0.028f, 0.026f, 0.022f));
+            backroomsShader->setVec3("dirLight.specular", glm::vec3(0.04f, 0.04f, 0.035f));
+        }
         int lightIndex = 0;
 
-        // Preferir luces ENCENDIDAS cercanas (no gastar slots en isOn=false)
+        // Preferir luces ENCENDIDAS cercanas (en negro total ninguna isOn)
         std::vector<size_t> nearLightIndices;
         nearLightIndices.reserve(64);
         for (size_t i = 0; i < ceilingLights.size(); ++i)
@@ -1820,21 +1789,24 @@ int main() {
             lightIndex++;
         }
 
-        // Lamparas de escritorio: poco ambient para no "llenar" zonas dark
-        for (size_t i = 0; i < deskLampPositions.size() && lightIndex < STREAM_MAX_POINT_LIGHTS + 8; i++)
+        // Lamparas de escritorio: apagadas en negro total (solo linterna)
+        if (!lightsBlackoutMode)
         {
-            if (distXZ(camera.Position, deskLampPositions[i]) > STREAM_DRAW_RADIUS)
-                continue;
+            for (size_t i = 0; i < deskLampPositions.size() && lightIndex < STREAM_MAX_POINT_LIGHTS + 8; i++)
+            {
+                if (distXZ(camera.Position, deskLampPositions[i]) > STREAM_DRAW_RADIUS)
+                    continue;
 
-            std::string base = "pointLights[" + std::to_string(lightIndex) + "].";
-            backroomsShader->setVec3(base + "position", deskLampPositions[i]);
-            backroomsShader->setFloat(base + "constant", 1.0f);
-            backroomsShader->setFloat(base + "linear", 0.12f);
-            backroomsShader->setFloat(base + "quadratic", 0.18f);
-            backroomsShader->setVec3(base + "ambient", glm::vec3(0.01f, 0.005f, 0.015f));
-            backroomsShader->setVec3(base + "diffuse", glm::vec3(0.28f, 0.14f, 0.35f));
-            backroomsShader->setVec3(base + "specular", glm::vec3(0.22f, 0.12f, 0.28f));
-            lightIndex++;
+                std::string base = "pointLights[" + std::to_string(lightIndex) + "].";
+                backroomsShader->setVec3(base + "position", deskLampPositions[i]);
+                backroomsShader->setFloat(base + "constant", 1.0f);
+                backroomsShader->setFloat(base + "linear", 0.12f);
+                backroomsShader->setFloat(base + "quadratic", 0.18f);
+                backroomsShader->setVec3(base + "ambient", glm::vec3(0.01f, 0.005f, 0.015f));
+                backroomsShader->setVec3(base + "diffuse", glm::vec3(0.28f, 0.14f, 0.35f));
+                backroomsShader->setVec3(base + "specular", glm::vec3(0.22f, 0.12f, 0.28f));
+                lightIndex++;
+            }
         }
         backroomsShader->setInt("numActivePointLights", lightIndex);
 
