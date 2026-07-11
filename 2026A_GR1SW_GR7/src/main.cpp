@@ -107,10 +107,10 @@ static float headBobAmount = 0.0f; // 0..1 suavizado
 static glm::vec3 headBobOffset(0.0f);
 static bool playerIsWalking = false;
 
-// UI hitboxes (menu 1920x1080, ny desde arriba).
-// Menu inicio: 2 botones (primary/secondary).
-// Pausa: botones 0.32 / 0.40 / 0.48 / 0.56; sliders 0.71 / 0.77 / 0.83
-static bool uiHitButtonAt(double mx, double my, double cy, double hw = 0.115, double hh = 0.034)
+// UI hitboxes (menu 1920x1080, ny desde arriba). Coinciden con _gen_pause_menu.py
+// Pausa: 0.28 CONTINUAR | 0.355 LUCES | 0.43 ADMIRACION | 0.505 REINICIAR | 0.58 SALIR
+// Sliders: 0.71 / 0.77 / 0.83   track x 0.40..0.74
+static bool uiHitButtonAt(double mx, double my, double cy, double hw = 0.12, double hh = 0.030)
 {
     if (SCR_WIDTH == 0 || SCR_HEIGHT == 0) return false;
     double nx = mx / (double)SCR_WIDTH;
@@ -121,26 +121,39 @@ static bool uiHitButtonAt(double mx, double my, double cy, double hw = 0.115, do
 static bool uiHitPrimaryButton(double mx, double my)
 {
     // Menu inicio: COMENZAR; en pausa: CONTINUAR
-    return uiHitButtonAt(mx, my, (appState == AppState::Paused) ? 0.32 : 0.546);
+    return uiHitButtonAt(mx, my, (appState == AppState::Paused) ? 0.28 : 0.546);
 }
 static bool uiHitSecondaryButton(double mx, double my)
 {
     // Menu inicio: SALIR; en pausa: APAGAR/ENCENDER LUCES
-    return uiHitButtonAt(mx, my, (appState == AppState::Paused) ? 0.40 : 0.634);
+    return uiHitButtonAt(mx, my, (appState == AppState::Paused) ? 0.355 : 0.634);
+}
+static bool uiHitAdmiracionButton(double mx, double my)
+{
+    // Solo pausa: MODO ADMIRACION
+    return uiHitButtonAt(mx, my, 0.43);
 }
 static bool uiHitTertiaryButton(double mx, double my)
 {
     // Solo pausa: REINICIAR
-    return uiHitButtonAt(mx, my, 0.48);
+    return uiHitButtonAt(mx, my, 0.505);
 }
 static bool uiHitQuaternaryButton(double mx, double my)
 {
     // Solo pausa: SALIR
-    return uiHitButtonAt(mx, my, 0.56);
+    return uiHitButtonAt(mx, my, 0.58);
 }
 
-// false = modo CLARO (layout con zonas lit/dark tipo 0319 — el "oscuro bueno" de antes)
-// true  = modo NEGRO TOTAL: cero lamparas en todo el mapa (solo linterna)
+// Presentacion de luces (pausa)
+enum class LightPresentation
+{
+    Normal,     // luces encendidas (5818e14)
+    Blackout,   // negro total + linterna
+    Admiracion  // stub: futuro luz roja (por ahora = Normal)
+};
+static LightPresentation lightPresentation = LightPresentation::Normal;
+
+// Compat: blackout total
 static bool lightsBlackoutMode = false;
 
 // Sliders de volumen en pausa (0=none, 1=master, 2=music, 3=sfx)
@@ -707,14 +720,39 @@ static void applyCeilingLightMode(std::vector<CeilingLight>& lights)
               << " -> ON=" << on << " OFF=" << off << "\n";
 }
 
-static void toggleLightsBlackoutMode()
+static void applyLightPresentation()
 {
-    lightsBlackoutMode = !lightsBlackoutMode;
+    lightsBlackoutMode = (lightPresentation == LightPresentation::Blackout);
     if (g_ceilingLightsPtr)
         applyCeilingLightMode(*g_ceilingLightsPtr);
-    // En negro total la musica se calla del todo; al prender vuelve a rachas
     AudioBgm_SetBlackoutMute(lightsBlackoutMode);
-    std::cout << "[UI] Luces -> " << (lightsBlackoutMode ? "APAGADAS (mapa negro)" : "ENCENDIDAS (modo claro)") << "\n";
+
+    const char* name = "NORMAL";
+    if (lightPresentation == LightPresentation::Blackout) name = "BLACKOUT";
+    else if (lightPresentation == LightPresentation::Admiracion) name = "ADMIRACION (stub)";
+    std::cout << "[UI] Presentacion luces -> " << name << "\n";
+}
+
+static void toggleLightsBlackoutMode()
+{
+    // Toggle Normal <-> Blackout (si venia de Admiracion y apaga -> Blackout)
+    if (lightPresentation == LightPresentation::Blackout)
+        lightPresentation = LightPresentation::Normal;
+    else
+        lightPresentation = LightPresentation::Blackout;
+    applyLightPresentation();
+}
+
+static void toggleAdmiracionMode()
+{
+    if (lightPresentation == LightPresentation::Admiracion)
+        lightPresentation = LightPresentation::Normal;
+    else
+        lightPresentation = LightPresentation::Admiracion; // sale de blackout al entrar
+    applyLightPresentation();
+    std::cout << "[UI] MODO ADMIRACION "
+              << (lightPresentation == LightPresentation::Admiracion ? "ON (luz roja: pendiente)" : "OFF")
+              << "\n";
 }
 
 // ============================================================================
@@ -1701,25 +1739,24 @@ int main() {
             if (appState == AppState::Paused)
             {
                 auto nyToNdc = [](float ny) { return 1.0f - 2.0f * ny; };
-                // Mismo layout que la textura generada
-                const float trackX0 = 0.38f, trackX1 = 0.72f;
+                // Layout = tools/_gen_pause_menu.py (TRACK 0.40..0.74, filas 0.71/0.77/0.83)
+                const float trackX0 = 0.40f, trackX1 = 0.74f;
                 const float sliderNy[3] = { 0.71f, 0.77f, 0.83f };
-                const float trackHalfH_ny = 0.007f; // ~14px / 1080
+                // Fill DENTRO del track (inset ~3px) — sin knob rectangular que se salga
+                const float insetX = 0.004f;
+                const float trackHalfH_ny = 0.0065f;
 
                 auto drawSliderFill = [&](float ny, float value01) {
                     value01 = std::max(0.0f, std::min(1.0f, value01));
                     const float yNdc = nyToNdc(ny);
-                    const float x0 = trackX0 * 2.0f - 1.0f;
-                    const float x1 = trackX1 * 2.0f - 1.0f;
-                    const float halfH = trackHalfH_ny * 2.0f; // a NDC
+                    const float x0 = (trackX0 + insetX) * 2.0f - 1.0f;
+                    const float x1 = (trackX1 - insetX) * 2.0f - 1.0f;
+                    const float halfH = trackHalfH_ny * 2.0f;
                     const float y0 = yNdc - halfH;
                     const float y1 = yNdc + halfH;
                     const float xf = x0 + (x1 - x0) * value01;
-                    // Solo fill + knob (el track/label ya estan en la textura)
-                    if (xf > x0 + 0.002f)
+                    if (xf > x0 + 0.003f)
                         drawNdcTexturedQuad(x0, y0, xf, y1, barFillTex, 0, 0, 1, 1, 1.0f);
-                    const float kw = 0.012f;
-                    drawNdcTexturedQuad(xf - kw, y0 - 0.006f, xf + kw, y1 + 0.006f, barFillTex, 0, 0, 1, 1, 1.0f);
                 };
 
                 if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS)
@@ -1765,9 +1802,13 @@ int main() {
                 }
 
                 {
-                    char t[192];
+                    const char* modeName = "Normal";
+                    if (lightPresentation == LightPresentation::Blackout) modeName = "Blackout";
+                    else if (lightPresentation == LightPresentation::Admiracion) modeName = "Admiracion";
+                    char t[220];
                     std::snprintf(t, sizeof(t),
-                        "Pausa | Master %d%%  Musica %d%%  Efectos %d%%",
+                        "Pausa [%s] | Master %d%%  Musica %d%%  Efectos %d%%",
+                        modeName,
                         (int)std::round(AudioBgm_GetMasterVolume() * 100.f),
                         (int)std::round(AudioBgm_GetMusicVolume() * 100.f),
                         (int)std::round(AudioBgm_GetSfxVolume() * 100.f));
@@ -2137,8 +2178,10 @@ void processInput(GLFWwindow* window)
     {
         static bool rWasDown = false;
         static bool lWasDown = false;
+        static bool mWasDown = false;
         const bool rDown = glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS;
         const bool lDown = glfwGetKey(window, GLFW_KEY_L) == GLFW_PRESS;
+        const bool mDown = glfwGetKey(window, GLFW_KEY_M) == GLFW_PRESS;
         if (enterDown && !enterWasDown)
             resumeFromPause(window);
         if (escDown && !escWasDown)
@@ -2147,8 +2190,11 @@ void processInput(GLFWwindow* window)
             restartApplicationFast(); // R = recarga rapida del proceso
         if (lDown && !lWasDown)
             toggleLightsBlackoutMode(); // L = APAGAR / ENCENDER LUCES
+        if (mDown && !mWasDown)
+            toggleAdmiracionMode(); // M = MODO ADMIRACION
         rWasDown = rDown;
         lWasDown = lDown;
+        mWasDown = mDown;
         escWasDown = escDown;
         enterWasDown = enterDown;
         return;
@@ -2294,9 +2340,13 @@ void mouse_button_callback(GLFWwindow* window, int button, int action, int mods)
     else if (uiHitSecondaryButton(mx, my))
     {
         if (appState == AppState::Paused)
-            toggleLightsBlackoutMode(); // APAGAR LUCES / ENCENDER LUCES
+            toggleLightsBlackoutMode(); // APAGAR / ENCENDER LUCES
         else
             glfwSetWindowShouldClose(window, true); // menu inicio: SALIR
+    }
+    else if (appState == AppState::Paused && uiHitAdmiracionButton(mx, my))
+    {
+        toggleAdmiracionMode(); // MODO ADMIRACION (borde rojo; luz roja pendiente)
     }
     else if (appState == AppState::Paused && uiHitTertiaryButton(mx, my))
     {
