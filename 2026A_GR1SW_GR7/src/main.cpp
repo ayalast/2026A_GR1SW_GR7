@@ -64,9 +64,12 @@ static float fadeBlack = 1.0f;          // 1 = negro total, 0 = sin overlay
 static const float FADE_IN_SECONDS = 0.65f; // fundido rapido (< 1 s)
 static bool uiClickLatch = false;       // evita multi-click el mismo frame
 
-// Culling por distancia al DIBUJAR (props se precargan en splash; sin stream al caminar)
-static const float STREAM_DRAW_RADIUS   = 55.0f; // no dibuja instancias muy lejanas
-static const float STREAM_SHADOW_RADIUS = 32.0f; // sombras solo cerca
+// Culling al DIBUJAR (props ya precargados en splash).
+// Antes 55u: los objetos "aparecian de golpe" al acercarse (poco realista).
+// Radio muy grande ≈ se ven en el fondo; la niebla del shader (~75-165u) los suaviza.
+static const float STREAM_DRAW_RADIUS   = 500.0f;
+// Sombras: un poco mas cerca (coste); no afectan el pop-in del mesh
+static const float STREAM_SHADOW_RADIUS = 80.0f;
 // Valores exactos del commit 5818e14 (modo luces encendidas)
 static const float STREAM_LIGHT_RADIUS  = 100.0f;
 static const int   STREAM_MAX_POINT_LIGHTS = 48;
