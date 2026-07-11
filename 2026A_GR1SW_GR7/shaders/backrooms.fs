@@ -49,6 +49,8 @@ uniform float shininess;
 uniform bool use_specular_map;
 // true = muros del nivel Backrooms. false = props (escritorio, cajas, etc.)
 uniform bool applyLevelWallpaper;
+// true = modo blackout (0319): paneles de techo se ven apagados sin luz real
+uniform bool lightsBlackout;
 
 vec3 CalcDirLight(DirLight light, vec3 normal, vec3 viewDir, vec3 albedo);
 vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, vec3 albedo, bool isCeiling);
@@ -120,7 +122,8 @@ void main()
 
     float distToCamera = length(viewPos - FragPos);
 
-    // Paneles: brillan solo con luz real cerca; en cuadrante dark se apagan (casi negros)
+    // Paneles de techo: solo brillan con point light real.
+    // En blackout, sin luz cerca -> paneles casi negros (no "lamparas fantasma").
     if (isCeiling)
     {
         float litAmount = length(result);
@@ -137,9 +140,11 @@ void main()
         result *= mix(1.0, 1.45, glow * panelMask);
         result += albedo * 0.32 * glow * panelMask;
 
-        // Sin luz cerca: paneles apagados (no cuadrados blancos fantasma)
         float darkPanel = 1.0 - glow;
-        result *= mix(1.0, mix(0.28, 0.02, panelMask), darkPanel);
+        // Blackout: apagar mas agresivo los paneles sin luz
+        float offFloor = lightsBlackout ? 0.012 : 0.28;
+        float offPanel = lightsBlackout ? 0.008 : 0.02;
+        result *= mix(1.0, mix(offFloor, offPanel, panelMask), darkPanel);
 
         float ceilExtinct = smoothstep(85.0, 165.0, distToCamera);
         result *= (1.0 - ceilExtinct * 0.88);
