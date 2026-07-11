@@ -34,6 +34,10 @@ bool AudioBgm_PlaySfx(const char* path, float volume = 0.85f);
 void AudioBgm_PhoneRingSetPath(const char* path);
 void AudioBgm_PhoneRingReset(); // al entrar al juego / salir
 
+// Voces lejanas (3 pistas con FX). Reproduccion aleatoria a volumen muy bajo.
+void AudioBgm_DistantVoicesSet(const char* path0, const char* path1, const char* path2);
+void AudioBgm_DistantVoicesReset();
+
 // Loop de proximidad (monstruo). Cargar una vez; cada frame setear volumen 0..1.
 // El archivo suele ser muy fuerte: usa volumen max muy bajo (ej. 0.04).
 bool AudioBgm_ProximityLoad(const char* path);

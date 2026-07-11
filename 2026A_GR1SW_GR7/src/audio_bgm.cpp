@@ -53,6 +53,12 @@ static int   g_phoneRingsLeft = 0;
 static const float g_phoneVolume = 0.010f; // aun mas lejos (antes 0.025 / 0.085)
 static const float g_phoneRingGap = 2.8f;  // segundos entre rings (si el mp3 es corto)
 
+// Voces lejanas (3 archivos ya con reverb/distorsion)
+static char  g_voicePaths[3][512] = {};
+static int   g_voiceCount = 0;
+static float g_voiceSilenceLeft = 35.0f;
+static const float g_voiceVolume = 0.012f; // muy lejano
+
 static float randRange(float lo, float hi)
 {
     const float t = static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX);
@@ -325,6 +331,33 @@ void AudioBgm_PhoneRingReset()
     g_phoneRingsLeft = 0;
 }
 
+void AudioBgm_DistantVoicesSet(const char* path0, const char* path1, const char* path2)
+{
+    g_voiceCount = 0;
+    const char* paths[3] = { path0, path1, path2 };
+    for (int i = 0; i < 3; ++i)
+    {
+        g_voicePaths[i][0] = '\0';
+        if (!paths[i] || !paths[i][0])
+            continue;
+#if defined(_MSC_VER)
+        strncpy_s(g_voicePaths[g_voiceCount], sizeof(g_voicePaths[0]), paths[i], _TRUNCATE);
+#else
+        std::strncpy(g_voicePaths[g_voiceCount], paths[i], sizeof(g_voicePaths[0]) - 1);
+        g_voicePaths[g_voiceCount][sizeof(g_voicePaths[0]) - 1] = '\0';
+#endif
+        g_voiceCount++;
+    }
+    g_voiceSilenceLeft = randRange(40.0f, 90.0f);
+    std::cout << "[Audio] Voces lejanas: " << g_voiceCount
+              << " pistas, vol=" << g_voiceVolume << "\n";
+}
+
+void AudioBgm_DistantVoicesReset()
+{
+    g_voiceSilenceLeft = randRange(45.0f, 100.0f);
+}
+
 static void updatePhoneRing(float deltaTime)
 {
     if (g_phonePath[0] == '\0')
@@ -360,6 +393,24 @@ static void updatePhoneRing(float deltaTime)
     }
 }
 
+static void updateDistantVoices(float deltaTime)
+{
+    if (g_voiceCount <= 0)
+        return;
+
+    g_voiceSilenceLeft -= deltaTime;
+    if (g_voiceSilenceLeft > 0.0f)
+        return;
+
+    const int idx = std::rand() % g_voiceCount;
+    // Pitch un poco mas grave / variable (mas inquietante)
+    // AudioBgm_PlaySfx no expone pitch para voces; volumen muy bajo basta + FX en archivo
+    AudioBgm_PlaySfx(g_voicePaths[idx], g_voiceVolume);
+    g_voiceSilenceLeft = randRange(35.0f, 110.0f);
+    std::cout << "[Audio] Voz lejana #" << (idx + 1)
+              << "  proxima en ~" << g_voiceSilenceLeft << "s\n";
+}
+
 void AudioBgm_Update(float deltaTime, bool gameActive)
 {
     if (deltaTime < 0.0f)
@@ -368,7 +419,10 @@ void AudioBgm_Update(float deltaTime, bool gameActive)
         deltaTime = 0.25f;
 
     if (gameActive)
+    {
         updatePhoneRing(deltaTime);
+        updateDistantVoices(deltaTime);
+    }
 
     if (g_mode != BgmMode::GameAmbient)
         return;
@@ -446,6 +500,12 @@ bool AudioBgm_PlaySfx(const char* path, float volume)
     if (std::strstr(path, "footstep") != nullptr)
     {
         const float pitch = 0.92f + randRange(0.0f, 0.16f); // 0.92 .. 1.08
+        ma_sound_set_pitch(&g_sfx[slot], pitch);
+    }
+    else if (std::strstr(path, "voice_distant") != nullptr)
+    {
+        // Un poco mas grave y variable (mas inquietante a lo lejos)
+        const float pitch = 0.78f + randRange(0.0f, 0.14f); // 0.78 .. 0.92
         ma_sound_set_pitch(&g_sfx[slot], pitch);
     }
 

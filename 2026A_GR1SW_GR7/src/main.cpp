@@ -1423,6 +1423,10 @@ int main() {
         if (!AudioBgm_ProximityLoad("sounds/entity_proximity.mp3"))
             std::cout << "[Audio] Aviso: no se cargo entity_proximity.mp3\n";
         AudioBgm_PhoneRingSetPath("sounds/phone_ring.mp3");
+        AudioBgm_DistantVoicesSet(
+            "sounds/voice_distant_1.ogg",
+            "sounds/voice_distant_2.ogg",
+            "sounds/voice_distant_3.ogg");
     }
     progressBase += W_DEMON;
     if (!drawSplashFrame("Backrooms - Entidad lista", progressBase)) { AudioBgm_Shutdown(); glfwTerminate(); return 0; }
@@ -1895,6 +1899,13 @@ int main() {
         cubeShader->use();
         cubeShader->setMat4("projection", projection);
         cubeShader->setMat4("view", view);
+        // Linterna borra sombras planas dentro del cono (misma pose que backrooms.fs)
+        cubeShader->setBool("flashlightOn", flashlightOn);
+        cubeShader->setVec3("flashPos", flashPos);
+        cubeShader->setVec3("flashDir", eyeFront);
+        cubeShader->setFloat("flashCutOff", glm::cos(glm::radians(11.5f)));
+        cubeShader->setFloat("flashOuterCutOff", glm::cos(glm::radians(19.0f)));
+        cubeShader->setFloat("flashRange", 28.0f);
 
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -1948,6 +1959,7 @@ static void startGameFromMenu(GLFWwindow* window)
     // Mitad de volumen + musica por rachas (estilo Minecraft)
     AudioBgm_EnterGameAmbient();
     AudioBgm_PhoneRingReset();
+    AudioBgm_DistantVoicesReset();
     std::cout << "[UI] COMENZAR -> fundido al juego\n";
 }
 
