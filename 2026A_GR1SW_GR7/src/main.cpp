@@ -695,9 +695,9 @@ void findCeilingLights(const Model& model, const glm::vec3& worldOffset, std::ve
 
     float ceilY = 8.565f + worldOffset.y - 1.2f;
 
-    // Mayoría LIT (~60%); ~40% DARK en cuartos/pasillos concretos (determinista, no "salpicado").
-    // Dark = 0 tubos ON (negro total + linterna). Lit = casi todas las lámparas ON (look anterior).
-    const float zoneSize = 40.0f; // "cuarto" ~40u (no celdas minúsculas aleatorias)
+    // Look Backrooms (refs): mayoría del mapa LIT con fluorescentes; "cuartos" locales DARK
+    // (huecos negros sin lámparas, como el cuarto de la img2). Dark = 0 tubos ON.
+    const float zoneSize = 36.0f; // tamaño de "cuarto/pasillo" local
     using ZoneKey = std::pair<int, int>;
     struct ZoneKeyHash
     {
@@ -712,15 +712,15 @@ void findCeilingLights(const Model& model, const glm::vec3& worldOffset, std::ve
         return { ix, iz };
     };
 
-    // Patrón fijo de "cuartos" y "pasillos" (misma semilla cada run, no RNG por lámpara).
-    // (ix+iz*2)%5 == 0  -> pasillo vertical-ish en la grilla
-    // (ix*2+iz)%5 == 2  -> pasillo horizontal-ish
-    // (ix%3==1 && iz%3==1) -> cuarto oscuro aislado tipo habitación
-    // Cubre ~40% de celdas de zona, resto lit.
+    // Cuartos/pasillos oscuros concretos (~30-35%): no salpicado aleatorio de lámparas.
+    // - franjas = pasillos negros largos (tipo img1 en penumbra)
+    // - celdas 3x3 = cuartos negros cerrados (tipo hueco img2)
     auto isDarkRoom = [](int ix, int iz) -> bool {
-        if ((ix + iz * 2) % 5 == 0) return true;       // franja / pasillo A
-        if ((ix * 2 + iz) % 5 == 2) return true;       // franja / pasillo B
-        if ((ix % 3 == 1) && (iz % 3 == 1)) return true; // cuartos en rejilla
+        // Pasillo cada 4 celdas en X o en Z (bloques contiguos)
+        if ((ix % 4) == 2) return true;
+        if ((iz % 4) == 1) return true;
+        // Cuarto oscuro local (intersección tipo habitación)
+        if ((ix % 5) == 3 && (iz % 5) == 3) return true;
         return false;
     };
 
@@ -1699,10 +1699,10 @@ int main() {
         backroomsShader->setFloat("shininess", 30.0f);
         backroomsShader->setVec3("dirLight.direction", glm::vec3(-0.2f, -1.0f, -0.3f));
 
-        // Relleno global bajo (lit se ve bien; dark sigue negro porque no hay point lights ON)
-        backroomsShader->setVec3("dirLight.ambient", glm::vec3(0.010f, 0.009f, 0.008f));
-        backroomsShader->setVec3("dirLight.diffuse", glm::vec3(0.028f, 0.026f, 0.022f));
-        backroomsShader->setVec3("dirLight.specular", glm::vec3(0.04f, 0.04f, 0.035f));
+        // Casi sin relleno global: dark rooms = negro; lit solo con fluorescentes de techo
+        backroomsShader->setVec3("dirLight.ambient", glm::vec3(0.003f, 0.0028f, 0.0022f));
+        backroomsShader->setVec3("dirLight.diffuse", glm::vec3(0.014f, 0.013f, 0.010f));
+        backroomsShader->setVec3("dirLight.specular", glm::vec3(0.02f, 0.02f, 0.016f));
         int lightIndex = 0;
 
         // Preferir luces ENCENDIDAS cercanas (no gastar slots en isOn=false)
@@ -1724,10 +1724,10 @@ int main() {
             size_t i = nearLightIndices[si];
             std::string base = "pointLights[" + std::to_string(lightIndex) + "].";
             backroomsShader->setVec3(base + "position", ceilingLights[i].position);
-            // Atenuacion: suave pero no tan "infinita" (evita acumular blanco al final del pasillo)
+            // Caida a varios metros: penumbra/sombra de pared se nota (ref img1), no luz infinita
             backroomsShader->setFloat(base + "constant", 1.0f);
-            backroomsShader->setFloat(base + "linear", 0.048f);
-            backroomsShader->setFloat(base + "quadratic", 0.0055f);
+            backroomsShader->setFloat(base + "linear", 0.078f);
+            backroomsShader->setFloat(base + "quadratic", 0.014f);
 
             float minDistance = 1e9f;
             for (const Instance& demon : demonInstances)
@@ -1740,16 +1740,15 @@ int main() {
             if (minDistance < 15.0f)
                 monsterFactor = glm::clamp((minDistance - 4.0f) / 11.0f, 0.12f, 1.0f);
 
-            // Lit agradable; el soft-knee del shader evita el flash blanco al acercarte
-            glm::vec3 baseColor(0.96f, 0.93f, 0.86f);
-            glm::vec3 diffuse = baseColor * 0.46f * monsterFactor;
-            glm::vec3 specular = baseColor * 0.07f * monsterFactor;
-            // Ambient moderado (0.055 * 40 luces reventaba paredes)
-            glm::vec3 ambient = baseColor * 0.028f * monsterFactor;
+            // Fluorescente cálido; ambient bajo = esquinas y caras de muro en sombra
+            glm::vec3 baseColor(0.98f, 0.95f, 0.86f);
+            glm::vec3 diffuse = baseColor * 0.58f * monsterFactor;
+            glm::vec3 specular = baseColor * 0.05f * monsterFactor;
+            glm::vec3 ambient = baseColor * 0.012f * monsterFactor;
 
-            // Fade suave y LEJOS (antes 44-56u se notaba al caminar)
+            // Fade de streaming (no corta la penumbra cercana)
             float distToCam = glm::distance(camera.Position, ceilingLights[i].position);
-            float distanceFade = 1.0f - glm::clamp((distToCam - 72.0f) / 28.0f, 0.0f, 1.0f);
+            float distanceFade = 1.0f - glm::clamp((distToCam - 58.0f) / 32.0f, 0.0f, 1.0f);
             diffuse *= distanceFade;
             specular *= distanceFade;
             ambient *= distanceFade;
