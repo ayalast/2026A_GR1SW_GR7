@@ -1,5 +1,5 @@
-"""Genera menu de pausa estilo horror Backrooms (como splash / menu_start)."""
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+"""Menu de pausa Backrooms: botones + seccion volumen etiquetada (tracks vacios; el fill se dibuja en el juego)."""
+from PIL import Image, ImageDraw, ImageFont
 import os
 import random
 
@@ -15,6 +15,8 @@ DARK = (10, 9, 7)
 BTN_GOLD_BG = (48, 42, 22)
 BTN_DARK_BG = (22, 20, 18)
 BTN_EDGE = (180, 150, 70)
+TRACK_BG = (28, 26, 22)
+TRACK_EDGE = (100, 85, 50)
 
 
 def try_fonts():
@@ -38,106 +40,142 @@ def load_font(path, size):
     return ImageFont.load_default()
 
 
-def grain(img, amount=18):
+def grain(img, amount=14):
     rnd = Image.new("RGB", img.size)
     px = rnd.load()
     random.seed(7)
     for y in range(0, img.size[1], 2):
         for x in range(0, img.size[0], 2):
             v = random.randint(0, amount)
-            px[x, y] = (v, v, v)
-            if x + 1 < img.size[0]:
-                px[x + 1, y] = (v, v, v)
-            if y + 1 < img.size[1]:
-                px[x, y + 1] = (v, v, v)
-                if x + 1 < img.size[0]:
-                    px[x + 1, y + 1] = (v, v, v)
+            for dx in (0, 1):
+                for dy in (0, 1):
+                    if x + dx < img.size[0] and y + dy < img.size[1]:
+                        px[x + dx, y + dy] = (v, v, v)
     return Image.blend(img.convert("RGB"), rnd, 0.07)
 
 
 def draw_frame(d):
     m = 48
-    # outer thin gold rect
     d.rectangle([m, m, W - m, H - m], outline=GOLD_DIM, width=1)
-    # corner brackets
     L = 70
-    t = 2
-    corners = [
-        (m, m, m + L, m, m, m + L),  # TL horizontal + vertical via lines
-    ]
     pts = [
-        # TL
-        [(m, m), (m + L, m)],
-        [(m, m), (m, m + L)],
-        # TR
-        [(W - m, m), (W - m - L, m)],
-        [(W - m, m), (W - m, m + L)],
-        # BL
-        [(m, H - m), (m + L, H - m)],
-        [(m, H - m), (m, H - m - L)],
-        # BR
-        [(W - m, H - m), (W - m - L, H - m)],
-        [(W - m, H - m), (W - m, H - m - L)],
+        [(m, m), (m + L, m)], [(m, m), (m, m + L)],
+        [(W - m, m), (W - m - L, m)], [(W - m, m), (W - m, m + L)],
+        [(m, H - m), (m + L, H - m)], [(m, H - m), (m, H - m - L)],
+        [(W - m, H - m), (W - m - L, H - m)], [(W - m, H - m), (W - m, H - m - L)],
     ]
     for a, b in pts:
         d.line([a, b], fill=GOLD, width=2)
 
 
 def draw_button(d, cy, text, primary, font):
-    bw, bh = 420, 64
+    bw, bh = 440, 58
     x0 = W // 2 - bw // 2
     y0 = cy - bh // 2
     bg = BTN_GOLD_BG if primary else BTN_DARK_BG
-    # outer gold rim
     d.rounded_rectangle([x0 - 2, y0 - 2, x0 + bw + 2, y0 + bh + 2], radius=4, outline=BTN_EDGE, width=2)
     d.rounded_rectangle([x0, y0, x0 + bw, y0 + bh], radius=3, fill=bg, outline=GOLD_DIM, width=1)
     d.text((W // 2, cy), text, fill=GOLD if primary else CREAM, font=font, anchor="mm")
 
 
-def make_pause(path, light_label, subtitle="las luces no son eternas"):
+def draw_volume_row(d, cy, label, font_label, font_hint):
+    """Etiqueta a la izquierda + pista vacia (el fill lo pinta el juego)."""
+    # Layout en fracciones de pantalla (deben coincidir con main.cpp)
+    # track: x 0.38 .. 0.72  | label ends ~0.36
+    label_x = int(W * 0.34)
+    track_x0 = int(W * 0.38)
+    track_x1 = int(W * 0.72)
+    th = 14
+    y0 = cy - th // 2
+    d.text((label_x, cy), label, fill=GOLD, font=font_label, anchor="rm")
+    d.rounded_rectangle(
+        [track_x0 - 1, y0 - 1, track_x1 + 1, y0 + th + 1],
+        radius=3, outline=TRACK_EDGE, width=1,
+    )
+    d.rounded_rectangle([track_x0, y0, track_x1, y0 + th], radius=2, fill=TRACK_BG)
+
+
+def make_pause(path, light_label, subtitle):
     img = Image.new("RGB", (W, H), DARK)
     d = ImageDraw.Draw(img)
 
-    # soft vignette
     for i in range(0, 400, 4):
         a = int(8 + i * 0.04)
-        c = (a, a - 1, max(0, a - 3))
-        d.ellipse([W // 2 - 700 - i, H // 2 - 420 - i, W // 2 + 700 + i, H // 2 + 420 + i], outline=c)
+        c = (a, max(0, a - 1), max(0, a - 3))
+        d.ellipse(
+            [W // 2 - 700 - i, H // 2 - 420 - i, W // 2 + 700 + i, H // 2 + 420 + i],
+            outline=c,
+        )
 
     draw_frame(d)
 
     reg, bold = try_fonts()
-    f_title = load_font(bold or reg, 92)
-    f_sub = load_font(reg, 28)
-    f_btn = load_font(bold or reg, 30)
-    f_hint = load_font(reg, 20)
-    f_foot = load_font(reg, 18)
+    f_title = load_font(bold or reg, 84)
+    f_sub = load_font(reg, 26)
+    f_btn = load_font(bold or reg, 28)
+    f_hint = load_font(reg, 18)
+    f_vol = load_font(bold or reg, 20)
+    f_foot = load_font(reg, 16)
+    f_sec = load_font(reg, 18)
 
-    d.text((W // 2, 250), "BACKROOMS", fill=GOLD, font=f_title, anchor="mm")
-    d.text((W // 2, 330), "PAUSA", fill=GRAY, font=f_sub, anchor="mm")
-    d.line([(W // 2 - 40, 360), (W // 2 + 40, 360)], fill=GOLD_DIM, width=1)
-    d.text((W // 2, 395), subtitle, fill=GRAY, font=f_hint, anchor="mm")
+    # Header (mas compacto)
+    d.text((W // 2, 160), "BACKROOMS", fill=GOLD, font=f_title, anchor="mm")
+    d.text((W // 2, 220), "PAUSA", fill=GRAY, font=f_sub, anchor="mm")
+    d.line([(W // 2 - 36, 242), (W // 2 + 36, 242)], fill=GOLD_DIM, width=1)
+    d.text((W // 2, 268), subtitle, fill=GRAY, font=f_hint, anchor="mm")
 
-    # y fractions match hitboxes: 0.48, 0.56, 0.64, 0.72
+    # Botones mas arriba: 0.32, 0.40, 0.48, 0.56 (hitboxes en main.cpp)
     buttons = [
-        (0.48, "CONTINUAR", True),
-        (0.56, light_label, True),
-        (0.64, "REINICIAR", False),
-        (0.72, "SALIR", False),
+        (0.32, "CONTINUAR", True),
+        (0.40, light_label, True),
+        (0.48, "REINICIAR", False),
+        (0.56, "SALIR", False),
     ]
     for cyf, label, primary in buttons:
         draw_button(d, int(H * cyf), label, primary, f_btn)
 
-    d.line([(W // 2 - 280, int(H * 0.86)), (W // 2 + 280, int(H * 0.86))], fill=GOLD_DIM, width=1)
-    d.text((W // 2, int(H * 0.90)), "Enter = Continuar  ·  L = Luces  ·  R = Reiniciar  ·  Esc = Continuar",
-           fill=GRAY, font=f_foot, anchor="mm")
-    d.text((W // 2, int(H * 0.935)), "EPN  ·  Sistemas  ·  Grupo 7", fill=(70, 65, 55), font=f_foot, anchor="mm")
+    # Seccion volumen
+    d.line([(W // 2 - 320, int(H * 0.62)), (W // 2 + 320, int(H * 0.62))], fill=GOLD_DIM, width=1)
+    d.text((W // 2, int(H * 0.65)), "VOLUMEN", fill=GOLD, font=f_sec, anchor="mm")
 
-    img = grain(img, 14)
+    # Filas: 0.71 MASTER, 0.77 MUSICA, 0.83 EFECTOS
+    rows = [
+        (0.71, "MASTER"),
+        (0.77, "MUSICA"),
+        (0.83, "EFECTOS"),
+    ]
+    for cyf, lab in rows:
+        draw_volume_row(d, int(H * cyf), lab, f_vol, f_hint)
+
+    d.text(
+        (W // 2, int(H * 0.88)),
+        "MASTER = todo   ·   MUSICA = BGM   ·   EFECTOS = pasos, linterna, voces",
+        fill=GRAY, font=f_foot, anchor="mm",
+    )
+    d.text(
+        (W // 2, int(H * 0.925)),
+        "Enter = Continuar  ·  L = Luces  ·  R = Reiniciar  ·  Esc = Continuar",
+        fill=(90, 85, 75), font=f_foot, anchor="mm",
+    )
+    d.text(
+        (W // 2, int(H * 0.955)),
+        "EPN  ·  Sistemas  ·  Grupo 7",
+        fill=(60, 55, 48), font=f_foot, anchor="mm",
+    )
+
+    img = grain(img, 12)
     img.save(path, quality=95)
-    print("wrote", path, img.size)
+    print("wrote", path)
 
 
-make_pause(os.path.join(out_dir, "menu_pause.png"), "APAGAR LUCES", "todavia hay luz... por ahora")
-make_pause(os.path.join(out_dir, "menu_pause_lights_off.png"), "ENCENDER LUCES", "oscuridad total  ·  usa la linterna (F)")
+make_pause(
+    os.path.join(out_dir, "menu_pause.png"),
+    "APAGAR LUCES",
+    "todavia hay luz... por ahora",
+)
+make_pause(
+    os.path.join(out_dir, "menu_pause_lights_off.png"),
+    "ENCENDER LUCES",
+    "oscuridad total  ·  usa la linterna (F)",
+)
 print("done")

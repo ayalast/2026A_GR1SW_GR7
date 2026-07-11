@@ -107,10 +107,9 @@ static float headBobAmount = 0.0f; // 0..1 suavizado
 static glm::vec3 headBobOffset(0.0f);
 static bool playerIsWalking = false;
 
-// UI hitboxes (menu 1920x1080).
+// UI hitboxes (menu 1920x1080, ny desde arriba).
 // Menu inicio: 2 botones (primary/secondary).
-// Pausa: 4 botones — CONTINUAR / APAGAR-PRENDER LUCES / REINICIAR / SALIR
-// y ≈ 0.48 / 0.56 / 0.64 / 0.72
+// Pausa: botones 0.32 / 0.40 / 0.48 / 0.56; sliders 0.71 / 0.77 / 0.83
 static bool uiHitButtonAt(double mx, double my, double cy, double hw = 0.115, double hh = 0.034)
 {
     if (SCR_WIDTH == 0 || SCR_HEIGHT == 0) return false;
@@ -122,22 +121,22 @@ static bool uiHitButtonAt(double mx, double my, double cy, double hw = 0.115, do
 static bool uiHitPrimaryButton(double mx, double my)
 {
     // Menu inicio: COMENZAR; en pausa: CONTINUAR
-    return uiHitButtonAt(mx, my, (appState == AppState::Paused) ? 0.48 : 0.546);
+    return uiHitButtonAt(mx, my, (appState == AppState::Paused) ? 0.32 : 0.546);
 }
 static bool uiHitSecondaryButton(double mx, double my)
 {
-    // Menu inicio: SALIR; en pausa: APAGAR/PRENDER LUCES
-    return uiHitButtonAt(mx, my, (appState == AppState::Paused) ? 0.56 : 0.634);
+    // Menu inicio: SALIR; en pausa: APAGAR/ENCENDER LUCES
+    return uiHitButtonAt(mx, my, (appState == AppState::Paused) ? 0.40 : 0.634);
 }
 static bool uiHitTertiaryButton(double mx, double my)
 {
     // Solo pausa: REINICIAR
-    return uiHitButtonAt(mx, my, 0.64);
+    return uiHitButtonAt(mx, my, 0.48);
 }
 static bool uiHitQuaternaryButton(double mx, double my)
 {
     // Solo pausa: SALIR
-    return uiHitButtonAt(mx, my, 0.72);
+    return uiHitButtonAt(mx, my, 0.56);
 }
 
 // false = modo CLARO (layout con zonas lit/dark tipo 0319 — el "oscuro bueno" de antes)
@@ -1711,43 +1710,33 @@ int main() {
             }
             drawFullscreenTex(uiTex, 0.0f, 1.0f, true);
 
-            // --- Sliders de volumen (solo pausa), estilo barra dorada ---
+            // --- Sliders: solo el relleno/knob sobre las pistas de la textura de pausa ---
+            // Textura: labels MASTER/MUSICA/EFECTOS + tracks en ny 0.71 / 0.77 / 0.83
+            // track x 0.38..0.72 (debe coincidir con tools/_gen_pause_menu.py)
             if (appState == AppState::Paused)
             {
-                // NDC: y negativo = parte inferior. Tracks horizontales.
-                // Mouse GLFW: y=0 arriba -> ny 0..1; NDC y = 1 - 2*ny
                 auto nyToNdc = [](float ny) { return 1.0f - 2.0f * ny; };
-                auto ndcToNy = [](float yNdc) { return (1.0f - yNdc) * 0.5f; };
+                // Mismo layout que la textura generada
+                const float trackX0 = 0.38f, trackX1 = 0.72f;
+                const float sliderNy[3] = { 0.71f, 0.77f, 0.83f };
+                const float trackHalfH_ny = 0.007f; // ~14px / 1080
 
-                struct Slider {
-                    const char* label;
-                    float ny; // centro vertical 0..1 (top-origin)
-                    float* unused;
-                    int id;
-                    float (*getter)();
-                    void (*setter)(float);
-                };
-                // Valores se leen de AudioBgm cada frame
-                const float trackX0 = 0.28f, trackX1 = 0.72f; // norm x
-                const float trackHalfH = 0.012f;
-
-                auto drawSlider = [&](float ny, float value01, unsigned int fillTex, unsigned int bgTex) {
+                auto drawSliderFill = [&](float ny, float value01) {
                     value01 = std::max(0.0f, std::min(1.0f, value01));
                     const float yNdc = nyToNdc(ny);
                     const float x0 = trackX0 * 2.0f - 1.0f;
                     const float x1 = trackX1 * 2.0f - 1.0f;
-                    const float y0 = yNdc - trackHalfH * 2.0f; // approx
-                    const float y1 = yNdc + trackHalfH * 2.0f;
-                    drawNdcTexturedQuad(x0, y0, x1, y1, bgTex, 0, 0, 1, 1, 0.85f);
+                    const float halfH = trackHalfH_ny * 2.0f; // a NDC
+                    const float y0 = yNdc - halfH;
+                    const float y1 = yNdc + halfH;
                     const float xf = x0 + (x1 - x0) * value01;
+                    // Solo fill + knob (el track/label ya estan en la textura)
                     if (xf > x0 + 0.002f)
-                        drawNdcTexturedQuad(x0, y0, xf, y1, fillTex, 0, 0, 1, 1, 1.0f);
-                    // knob
-                    const float kw = 0.018f;
-                    drawNdcTexturedQuad(xf - kw, y0 - 0.008f, xf + kw, y1 + 0.008f, fillTex, 0, 0, 1, 1, 1.0f);
+                        drawNdcTexturedQuad(x0, y0, xf, y1, barFillTex, 0, 0, 1, 1, 1.0f);
+                    const float kw = 0.012f;
+                    drawNdcTexturedQuad(xf - kw, y0 - 0.006f, xf + kw, y1 + 0.006f, barFillTex, 0, 0, 1, 1, 1.0f);
                 };
 
-                // Drag continuo mientras el boton se mantiene
                 if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS)
                 {
                     double mx = 0.0, my = 0.0;
@@ -1760,12 +1749,13 @@ int main() {
                         mx = mx * (double)fbW / (double)winW;
                         my = my * (double)fbH / (double)winH;
                     }
-                    const float nx = (float)(mx / (double)SCR_WIDTH);
-                    const float ny = (float)(my / (double)SCR_HEIGHT);
+                    const float nx = (float)(mx / (double)std::max(1u, SCR_WIDTH));
+                    const float ny = (float)(my / (double)std::max(1u, SCR_HEIGHT));
 
                     auto hitTrack = [&](float trackNy) -> bool {
-                        return nx >= trackX0 && nx <= trackX1 &&
-                               std::abs(ny - trackNy) < 0.028f;
+                        // Un poco mas ancho en Y para facilitar el click
+                        return nx >= (trackX0 - 0.02f) && nx <= (trackX1 + 0.02f) &&
+                               std::abs(ny - trackNy) < 0.022f;
                     };
                     auto setFromNx = [&](void (*setter)(float)) {
                         float t = (nx - trackX0) / (trackX1 - trackX0);
@@ -1774,12 +1764,11 @@ int main() {
                         setter(t);
                     };
 
-                    // Inicio de drag
                     if (g_volDrag == 0)
                     {
-                        if (hitTrack(0.80f)) g_volDrag = 1;
-                        else if (hitTrack(0.86f)) g_volDrag = 2;
-                        else if (hitTrack(0.92f)) g_volDrag = 3;
+                        if (hitTrack(sliderNy[0])) g_volDrag = 1;
+                        else if (hitTrack(sliderNy[1])) g_volDrag = 2;
+                        else if (hitTrack(sliderNy[2])) g_volDrag = 3;
                     }
                     if (g_volDrag == 1) setFromNx(AudioBgm_SetMasterVolume);
                     else if (g_volDrag == 2) setFromNx(AudioBgm_SetMusicVolume);
@@ -1790,7 +1779,6 @@ int main() {
                     g_volDrag = 0;
                 }
 
-                // Etiquetas en el titulo de la ventana (sin fuente 2D extra)
                 {
                     char t[192];
                     std::snprintf(t, sizeof(t),
@@ -1801,9 +1789,9 @@ int main() {
                     glfwSetWindowTitle(window, t);
                 }
 
-                drawSlider(0.80f, AudioBgm_GetMasterVolume(), barFillTex, barBgTex);
-                drawSlider(0.86f, AudioBgm_GetMusicVolume(), barFillTex, barBgTex);
-                drawSlider(0.92f, AudioBgm_GetSfxVolume(), barFillTex, barBgTex);
+                drawSliderFill(sliderNy[0], AudioBgm_GetMasterVolume());
+                drawSliderFill(sliderNy[1], AudioBgm_GetMusicVolume());
+                drawSliderFill(sliderNy[2], AudioBgm_GetSfxVolume());
             }
 
             glfwSwapBuffers(window);
