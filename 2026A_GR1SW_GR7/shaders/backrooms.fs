@@ -313,7 +313,12 @@ vec3 CalcSpotLight(SpotLight light, vec3 normal, vec3 fragPos, vec3 viewDir, vec
 
     vec3 lightDir = -rayDir;
     float ndotl = max(dot(normal, lightDir), 0.0);
-    float diff = ndotl * 0.75 + 0.25;
+    // Blackout: facing casi plano y BAJO (tono pared "oscura" de la captura),
+    // sin saltos izq/der ni lavado blanco (no usar diff=1.0).
+    float diff = lightsBlackout
+        ? mix(0.58, 0.66, ndotl)
+        : (ndotl * 0.75 + 0.25);
+    float spotSpecMul = lightsBlackout ? 0.08 : 1.0;
 
     vec3 reflectDir = reflect(-lightDir, normal);
     float spec = pow(max(dot(viewDir, reflectDir), 0.0), shininess);
@@ -325,7 +330,7 @@ vec3 CalcSpotLight(SpotLight light, vec3 normal, vec3 fragPos, vec3 viewDir, vec
     vec3 ambient = light.ambient * albedo;
     vec3 diffuse = light.diffuse * diff * albedo;
     vec3 specularValue = use_specular_map ? vec3(texture(texture_specular1, TexCoords)) : vec3(0.1);
-    vec3 specular = light.specular * spec * specularValue;
+    vec3 specular = light.specular * spec * specularValue * spotSpecMul;
 
     float gain = attenuation * intensity * (0.55 + 0.45 * core);
     ambient *= gain;

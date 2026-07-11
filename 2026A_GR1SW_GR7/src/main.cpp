@@ -1968,8 +1968,17 @@ int main() {
         if (flashlightOn)
         {
             backroomsShader->setVec3("spotLight.ambient", glm::vec3(0.0f));
-            backroomsShader->setVec3("spotLight.diffuse", glm::vec3(1.35f, 1.30f, 1.15f));
-            backroomsShader->setVec3("spotLight.specular", glm::vec3(1.0f, 0.98f, 0.88f));
+            if (lightsBlackoutMode)
+            {
+                // Mas suave: unifica paredes al tono "oscuro" (no quema un lado del rincon)
+                backroomsShader->setVec3("spotLight.diffuse", glm::vec3(0.72f, 0.70f, 0.62f));
+                backroomsShader->setVec3("spotLight.specular", glm::vec3(0.25f, 0.24f, 0.20f));
+            }
+            else
+            {
+                backroomsShader->setVec3("spotLight.diffuse", glm::vec3(1.35f, 1.30f, 1.15f));
+                backroomsShader->setVec3("spotLight.specular", glm::vec3(1.0f, 0.98f, 0.88f));
+            }
         }
         else
         {
