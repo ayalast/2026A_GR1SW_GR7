@@ -131,19 +131,7 @@ void main()
     if (levelWall)
     {
         float lightAmt = max(dot(result, vec3(0.299, 0.587, 0.114)), 0.0);
-        // Blackout: desacoplar brillo del contraste del wallpaper (misma iluminacion
-        // en todas las paredes del haz; solo el color del albedo se mantiene).
-        if (lightsBlackout)
-        {
-            float aL = max(dot(albedo, vec3(0.299, 0.587, 0.114)), 1e-4);
-            vec3 chroma = albedo / aL;
-            // Luminancia media del wallpaper (~oliva) para no re-exaltar manchas
-            result = chroma * 0.52 * lightAmt;
-        }
-        else
-        {
-            result = albedo * lightAmt;
-        }
+        result = albedo * lightAmt;
     }
 
     float distToCamera = length(viewPos - FragPos);
@@ -325,21 +313,7 @@ vec3 CalcSpotLight(SpotLight light, vec3 normal, vec3 fragPos, vec3 viewDir, vec
 
     vec3 lightDir = -rayDir;
     float ndotl = max(dot(normal, lightDir), 0.0);
-
-    // Modo luces apagadas: la UNICA luz es la linterna.
-    // No penalizar por normal de pared (N·L): todas las superficies en el haz
-    // reciben casi la misma intensidad a igual distancia (solo cono + atenuacion).
-    float diff;
-    float specMul = 1.0;
-    if (lightsBlackout)
-    {
-        diff = 1.0; // isotropo en el haz
-        specMul = 0.08; // casi sin specular (evita "una pared mas brillante")
-    }
-    else
-    {
-        diff = ndotl * 0.75 + 0.25;
-    }
+    float diff = ndotl * 0.75 + 0.25;
 
     vec3 reflectDir = reflect(-lightDir, normal);
     float spec = pow(max(dot(viewDir, reflectDir), 0.0), shininess);
@@ -351,7 +325,7 @@ vec3 CalcSpotLight(SpotLight light, vec3 normal, vec3 fragPos, vec3 viewDir, vec
     vec3 ambient = light.ambient * albedo;
     vec3 diffuse = light.diffuse * diff * albedo;
     vec3 specularValue = use_specular_map ? vec3(texture(texture_specular1, TexCoords)) : vec3(0.1);
-    vec3 specular = light.specular * spec * specularValue * specMul;
+    vec3 specular = light.specular * spec * specularValue;
 
     float gain = attenuation * intensity * (0.55 + 0.45 * core);
     ambient *= gain;

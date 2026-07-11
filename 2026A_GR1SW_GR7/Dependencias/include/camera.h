@@ -74,21 +74,38 @@ public:
     {
         float velocity = MovementSpeed * deltaTime;
         // Movimiento SOLO en el plano del suelo (ignora Pitch).
-        // Si se usa Front.xz, al mirar techo/suelo cos(Pitch)~0 y W/S casi no mueven.
-        const float yawR = glm::radians(Yaw);
-        const glm::vec3 XZFront(std::cos(yawR), 0.0f, std::sin(yawR));
-        const glm::vec3 XZRight(-std::sin(yawR), 0.0f, std::cos(yawR));
+        // 1) Proyectar Front/Right a XZ y normalizar (velocidad constante).
+        // 2) Si se mira casi vertical (Front.xz ~ 0), usar Yaw.
+        glm::vec3 flatFront(Front.x, 0.0f, Front.z);
+        float lenF = glm::length(flatFront);
+        if (lenF > 0.05f)
+            flatFront /= lenF;
+        else
+        {
+            const float yawR = glm::radians(Yaw);
+            flatFront = glm::vec3(std::cos(yawR), 0.0f, std::sin(yawR));
+        }
+
+        glm::vec3 flatRight(Right.x, 0.0f, Right.z);
+        float lenR = glm::length(flatRight);
+        if (lenR > 0.05f)
+            flatRight /= lenR;
+        else
+        {
+            const float yawR = glm::radians(Yaw);
+            flatRight = glm::vec3(-std::sin(yawR), 0.0f, std::cos(yawR));
+        }
+
         glm::vec3 movement(0.0f);
 
         if (direction == FORWARD)
-            movement += XZFront * velocity;
-        
+            movement += flatFront * velocity;
         if (direction == BACKWARD)
-            movement -= XZFront * velocity;
+            movement -= flatFront * velocity;
         if (direction == LEFT)
-            movement -= XZRight * velocity;
+            movement -= flatRight * velocity;
         if (direction == RIGHT)
-            movement += XZRight * velocity;
+            movement += flatRight * velocity;
         
         movement = colManager.correctMovement(Position, movement, RADIUS);
         Position += movement;

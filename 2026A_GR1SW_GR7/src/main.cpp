@@ -2010,45 +2010,44 @@ int main() {
             drawInstances(*backroomsShader, *publicPhoneBoothModel, boothInstances, false, STREAM_DRAW_RADIUS);
 
         // ============================================================================
-        // === SOMBRAS (solo instancias cercanas) ===
+        // === SOMBRAS PLANAS (solo si la linterna esta OFF) ===
+        // Con F ON la linterna es la luz dominante: los blobs proyectados por un
+        // "sol" falso no se borraban bien y se veian sobre el haz (telefono/escritorio).
         // ============================================================================
-        glm::vec3 lightDirection(-0.2f, -1.0f, -0.3f);
+        if (!flashlightOn)
+        {
+            glm::vec3 lightDirection(-0.2f, -1.0f, -0.3f);
 
-        cubeShader->use();
-        cubeShader->setMat4("projection", projection);
-        cubeShader->setMat4("view", view);
-        // Linterna borra sombras planas dentro del cono (misma pose que backrooms.fs)
-        cubeShader->setBool("flashlightOn", flashlightOn);
-        cubeShader->setVec3("flashPos", flashPos);
-        cubeShader->setVec3("flashDir", eyeFront);
-        cubeShader->setFloat("flashCutOff", glm::cos(glm::radians(11.5f)));
-        cubeShader->setFloat("flashOuterCutOff", glm::cos(glm::radians(19.0f)));
-        cubeShader->setFloat("flashRange", 40.0f);
+            cubeShader->use();
+            cubeShader->setMat4("projection", projection);
+            cubeShader->setMat4("view", view);
+            cubeShader->setBool("flashlightOn", false);
 
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glEnable(GL_STENCIL_TEST);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glEnable(GL_STENCIL_TEST);
 
-        glStencilFunc(GL_EQUAL, 0, 0xFF);
-        glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
-        glDepthMask(GL_FALSE);
+            glStencilFunc(GL_EQUAL, 0, 0xFF);
+            glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
+            glDepthMask(GL_FALSE);
 
-        cubeShader->setVec4("cubeColor", glm::vec4(0.0f, 0.0f, 0.0f, 0.50f));
+            cubeShader->setVec4("cubeColor", glm::vec4(0.0f, 0.0f, 0.0f, 0.50f));
 
-        if (officeFurnitureModel)
-            drawPlanarShadows(*cubeShader, *officeFurnitureModel, officeInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS, flashlightOn, flashPos, eyeFront);
-        if (oldPaperBoxesModel)
-            drawPlanarShadows(*cubeShader, *oldPaperBoxesModel, boxesInstances, floorY, lightDirection, true, STREAM_SHADOW_RADIUS, flashlightOn, flashPos, eyeFront);
-        if (monsterAlienModel)
-            drawPlanarShadows(*cubeShader, *monsterAlienModel, demonInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS, flashlightOn, flashPos, eyeFront);
-        if (sciFiComputerModel)
-            drawPlanarShadows(*cubeShader, *sciFiComputerModel, computerInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS, flashlightOn, flashPos, eyeFront);
-        if (publicPhoneBoothModel)
-            drawPlanarShadows(*cubeShader, *publicPhoneBoothModel, boothInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS, flashlightOn, flashPos, eyeFront);
+            if (officeFurnitureModel)
+                drawPlanarShadows(*cubeShader, *officeFurnitureModel, officeInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS);
+            if (oldPaperBoxesModel)
+                drawPlanarShadows(*cubeShader, *oldPaperBoxesModel, boxesInstances, floorY, lightDirection, true, STREAM_SHADOW_RADIUS);
+            if (monsterAlienModel)
+                drawPlanarShadows(*cubeShader, *monsterAlienModel, demonInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS);
+            if (sciFiComputerModel)
+                drawPlanarShadows(*cubeShader, *sciFiComputerModel, computerInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS);
+            if (publicPhoneBoothModel)
+                drawPlanarShadows(*cubeShader, *publicPhoneBoothModel, boothInstances, floorY, lightDirection, false, STREAM_SHADOW_RADIUS);
 
-        glDepthMask(GL_TRUE);
-        glDisable(GL_STENCIL_TEST);
-        glDisable(GL_BLEND);
+            glDepthMask(GL_TRUE);
+            glDisable(GL_STENCIL_TEST);
+            glDisable(GL_BLEND);
+        }
 
         // Fundido de negro al entrar al juego (no se ve frame congelado)
         if (appState == AppState::FadeIn || fadeBlack > 0.001f)
