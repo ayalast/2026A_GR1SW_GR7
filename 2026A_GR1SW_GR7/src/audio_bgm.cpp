@@ -13,22 +13,39 @@ static ma_sound  g_bgm;
 static bool      g_engineReady = false;
 static bool      g_soundReady  = false;
 
-// Pool de SFX one-shot (pasos + linterna sin cortarse entre si)
+// Pool de SFX one-shot
 static const int SFX_POOL = 4;
 static ma_sound  g_sfx[SFX_POOL];
 static bool      g_sfxReady[SFX_POOL] = {};
 static int       g_sfxNext = 0;
 
-// Loop de proximidad (entidad): volumen se actualiza por distancia
+// Loop de proximidad
 static ma_sound  g_prox;
 static bool      g_proxReady = false;
 static bool      g_proxPlaying = false;
 
-static char  g_path[512] = {};
-static float g_menuVolume = 0.045f;   // volumen base menu (antes de master*music)
-static float g_gameVolume = 0.0225f;  // volumen base juego (antes de master*music)
+// Alarma modo admiracion
+static ma_sound  g_admiracion;
+static bool      g_admiracionReady = false;
+static bool      g_admiracionActive = false;
+static bool      g_admiracionPlaying = false;
+static char      g_admiracionPath[512] = {};
+static float     g_admiracionSilenceLeft = 0.0f;
+static const float g_admiracionBaseVol = 0.40f;
 
-// Mezcla UI (0..1). Defaults en 1 = comportamiento original * base.
+// Ambient buzz (modo normal)
+static ma_sound  g_buzz;
+static bool      g_buzzReady = false;
+static bool      g_buzzActive = false;
+static bool      g_buzzPlaying = false;
+static char      g_buzzPath[512] = {};
+static const float g_buzzBaseVol = 0.30f;
+
+static char  g_path[512] = {};
+static float g_menuVolume = 0.045f;
+static float g_gameVolume = 0.0225f;
+
+// Mezcla UI (0..1)
 static float g_masterVol = 1.0f;
 static float g_musicVol  = 1.0f;
 static float g_sfxVol    = 1.0f;
@@ -56,11 +73,11 @@ static void applyBgmVolumeNow(float baseLinear)
 enum class BgmMode
 {
     Off,
-    MenuLoop,      // carga + menu: siempre sonando
-    GameAmbient    // en juego: rachas + silencios
+    MenuLoop,
+    GameAmbient
 };
 static BgmMode g_mode = BgmMode::Off;
-static bool g_blackoutMute = false; // luces apagadas: BGM en silencio total
+static bool g_blackoutMute = false;
 
 enum class AmbientPhase
 {
@@ -71,23 +88,23 @@ enum class AmbientPhase
 static AmbientPhase g_ambientPhase = AmbientPhase::Silent;
 static float g_ambientTimer = 0.0f;
 static float g_ambientNext  = 0.0f;
-static float g_fadeOutDuration = 4.5f; // desvanecimiento al acabar la racha
+static float g_fadeOutDuration = 4.5f;
 static float g_fadeOutTimer = 0.0f;
 static float g_fadeOutStartVol = 0.0f;
 
-// Telefono lejano: un archivo = 1 ring; varias repeticiones = 1 "llamada"
+// Telefono lejano
 static char  g_phonePath[512] = {};
-static float g_phoneSilenceLeft = 20.0f; // hasta la primera llamada
+static float g_phoneSilenceLeft = 20.0f;
 static float g_phoneRingGapLeft = 0.0f;
 static int   g_phoneRingsLeft = 0;
-static const float g_phoneVolume = 0.0045f; // muy lejano + archivo con reverb
-static const float g_phoneRingGap = 2.8f;  // segundos entre rings (si el mp3 es corto)
+static const float g_phoneVolume = 0.0045f;
+static const float g_phoneRingGap = 2.8f;
 
-// Voces lejanas (3 archivos ya con reverb/distorsion)
+// Voces lejanas
 static char  g_voicePaths[3][512] = {};
 static int   g_voiceCount = 0;
 static float g_voiceSilenceLeft = 35.0f;
-static const float g_voiceVolume = 0.045f; // lejano pero audible (antes 0.012 inaudible)
+static const float g_voiceVolume = 0.045f;
 
 static float randRange(float lo, float hi)
 {
@@ -107,7 +124,7 @@ static void schedulePlayBurst()
 {
     g_ambientPhase = AmbientPhase::Playing;
     g_ambientTimer = 0.0f;
-    // Al menos 2-3 min de cancion por racha (antes ~22-70s y siempre desde el inicio)
+    // Duracion de cada racha de musica
     g_ambientNext  = randRange(120.0f, 185.0f);
     g_fadeOutTimer = 0.0f;
 }
@@ -242,6 +259,22 @@ void AudioBgm_Shutdown()
         g_proxReady = false;
         g_proxPlaying = false;
     }
+    if (g_admiracionReady)
+    {
+        ma_sound_stop(&g_admiracion);
+        ma_sound_uninit(&g_admiracion);
+        g_admiracionReady = false;
+        g_admiracionPlaying = false;
+        g_admiracionActive = false;
+    }
+    if (g_buzzReady)
+    {
+        ma_sound_stop(&g_buzz);
+        ma_sound_uninit(&g_buzz);
+        g_buzzReady = false;
+        g_buzzPlaying = false;
+        g_buzzActive = false;
+    }
     if (g_soundReady)
     {
         ma_sound_uninit(&g_bgm);
@@ -325,6 +358,10 @@ void AudioBgm_SetMasterVolume(float v)
         else
             applyBgmVolumeNow(g_gameVolume);
     }
+    if (g_admiracionReady && g_admiracionPlaying)
+        ma_sound_set_volume(&g_admiracion, effectiveSfx(g_admiracionBaseVol));
+    if (g_buzzReady && g_buzzPlaying)
+        ma_sound_set_volume(&g_buzz, effectiveSfx(g_buzzBaseVol));
 }
 
 void AudioBgm_SetMusicVolume(float v)
@@ -336,6 +373,10 @@ void AudioBgm_SetMusicVolume(float v)
 void AudioBgm_SetSfxVolume(float v)
 {
     g_sfxVol = clamp01(v);
+    if (g_admiracionReady && g_admiracionPlaying)
+        ma_sound_set_volume(&g_admiracion, effectiveSfx(g_admiracionBaseVol));
+    if (g_buzzReady && g_buzzPlaying)
+        ma_sound_set_volume(&g_buzz, effectiveSfx(g_buzzBaseVol));
 }
 
 float AudioBgm_GetMasterVolume() { return g_masterVol; }
@@ -519,12 +560,257 @@ static void updateDistantVoices(float deltaTime)
     g_voiceSilenceLeft = randRange(28.0f, 85.0f);
 }
 
+static void applyAdmiracionVolume()
+{
+    if (!g_admiracionReady)
+        return;
+    ma_sound_set_volume(&g_admiracion, effectiveSfx(g_admiracionBaseVol));
+}
+
+static bool ensureAdmiracionLoaded()
+{
+    if (g_admiracionPath[0] == '\0')
+        return false;
+    if (g_admiracionReady)
+        return true;
+    if (!g_engineReady)
+    {
+        if (!AudioBgm_Init())
+            return false;
+    }
+    ma_result result = ma_sound_init_from_file(
+        &g_engine,
+        g_admiracionPath,
+        MA_SOUND_FLAG_STREAM,
+        NULL,
+        NULL,
+        &g_admiracion);
+    if (result != MA_SUCCESS)
+    {
+        std::cout << "[Audio] No se pudo cargar alarma admiracion: " << g_admiracionPath
+                  << " (codigo " << (int)result << ")\n";
+        return false;
+    }
+    ma_sound_set_looping(&g_admiracion, MA_FALSE);
+    applyAdmiracionVolume();
+    g_admiracionReady = true;
+    g_admiracionPlaying = false;
+    std::cout << "[Audio] Alarma admiracion cargada vol_base=" << g_admiracionBaseVol
+              << " -> " << g_admiracionPath << "\n";
+    return true;
+}
+
+static void startAdmiracionClip()
+{
+    if (!ensureAdmiracionLoaded())
+        return;
+    applyAdmiracionVolume();
+    ma_sound_seek_to_pcm_frame(&g_admiracion, 0);
+    ma_result result = ma_sound_start(&g_admiracion);
+    if (result != MA_SUCCESS)
+    {
+        std::cout << "[Audio] No se pudo start alarma admiracion (" << (int)result << ")\n";
+        g_admiracionPlaying = false;
+        return;
+    }
+    g_admiracionPlaying = true;
+    g_admiracionSilenceLeft = 0.0f;
+}
+
+static void stopAdmiracionClip()
+{
+    if (!g_admiracionReady)
+        return;
+    ma_sound_stop(&g_admiracion);
+    g_admiracionPlaying = false;
+}
+
+static void updateAdmiracionAlarm(float deltaTime)
+{
+    if (!g_admiracionActive)
+        return;
+    if (g_admiracionPath[0] == '\0')
+        return;
+
+    if (g_admiracionPlaying)
+    {
+        // Clip termino -> silencio aleatorio, luego otra vez
+        if (g_admiracionReady && ma_sound_is_playing(&g_admiracion) != MA_TRUE)
+        {
+            g_admiracionPlaying = false;
+            g_admiracionSilenceLeft = randRange(4.0f, 14.0f);
+            std::cout << "[Audio] Alarma admiracion: silencio ~"
+                      << g_admiracionSilenceLeft << "s\n";
+        }
+        return;
+    }
+
+    g_admiracionSilenceLeft -= deltaTime;
+    if (g_admiracionSilenceLeft <= 0.0f)
+        startAdmiracionClip();
+}
+
+void AudioBgm_AdmiracionAlarmSetPath(const char* path)
+{
+    if (!path || !path[0])
+    {
+        g_admiracionPath[0] = '\0';
+        return;
+    }
+#if defined(_MSC_VER)
+    strncpy_s(g_admiracionPath, sizeof(g_admiracionPath), path, _TRUNCATE);
+#else
+    std::strncpy(g_admiracionPath, path, sizeof(g_admiracionPath) - 1);
+    g_admiracionPath[sizeof(g_admiracionPath) - 1] = '\0';
+#endif
+    // Si ya estaba cargado con otro path, liberar para recargar
+    if (g_admiracionReady)
+    {
+        ma_sound_stop(&g_admiracion);
+        ma_sound_uninit(&g_admiracion);
+        g_admiracionReady = false;
+        g_admiracionPlaying = false;
+    }
+    std::cout << "[Audio] Alarma admiracion path: " << g_admiracionPath
+              << " (vol_base=" << g_admiracionBaseVol << ")\n";
+}
+
+void AudioBgm_AdmiracionAlarmSetActive(bool active)
+{
+    if (g_admiracionActive == active)
+        return;
+    g_admiracionActive = active;
+    if (active)
+    {
+        // Entra: suena ya (sin silencio inicial)
+        startAdmiracionClip();
+        std::cout << "[Audio] Alarma admiracion ON\n";
+    }
+    else
+    {
+        stopAdmiracionClip();
+        g_admiracionSilenceLeft = 0.0f;
+        std::cout << "[Audio] Alarma admiracion OFF\n";
+    }
+}
+
+bool AudioBgm_AdmiracionAlarmIsPlaying()
+{
+    return g_admiracionActive && g_admiracionPlaying
+        && g_admiracionReady
+        && (ma_sound_is_playing(&g_admiracion) == MA_TRUE);
+}
+
+static bool ensureBuzzLoaded()
+{
+    if (g_buzzPath[0] == '\0')
+        return false;
+    if (g_buzzReady)
+        return true;
+    if (!g_engineReady)
+    {
+        if (!AudioBgm_Init())
+            return false;
+    }
+    ma_result result = ma_sound_init_from_file(
+        &g_engine,
+        g_buzzPath,
+        MA_SOUND_FLAG_STREAM,
+        NULL,
+        NULL,
+        &g_buzz);
+    if (result != MA_SUCCESS)
+    {
+        std::cout << "[Audio] No se pudo cargar ambient buzz: " << g_buzzPath
+                  << " (codigo " << (int)result << ")\n";
+        return false;
+    }
+    ma_sound_set_looping(&g_buzz, MA_TRUE);
+    ma_sound_set_volume(&g_buzz, effectiveSfx(g_buzzBaseVol));
+    g_buzzReady = true;
+    g_buzzPlaying = false;
+    std::cout << "[Audio] Ambient buzz cargado vol_base=" << g_buzzBaseVol
+              << " -> " << g_buzzPath << "\n";
+    return true;
+}
+
+void AudioBgm_AmbientBuzzSetPath(const char* path)
+{
+    if (!path || !path[0])
+    {
+        g_buzzPath[0] = '\0';
+        return;
+    }
+#if defined(_MSC_VER)
+    strncpy_s(g_buzzPath, sizeof(g_buzzPath), path, _TRUNCATE);
+#else
+    std::strncpy(g_buzzPath, path, sizeof(g_buzzPath) - 1);
+    g_buzzPath[sizeof(g_buzzPath) - 1] = '\0';
+#endif
+    if (g_buzzReady)
+    {
+        ma_sound_stop(&g_buzz);
+        ma_sound_uninit(&g_buzz);
+        g_buzzReady = false;
+        g_buzzPlaying = false;
+    }
+    std::cout << "[Audio] Ambient buzz path: " << g_buzzPath
+              << " (vol_base=" << g_buzzBaseVol << ")\n";
+}
+
+void AudioBgm_AmbientBuzzSetActive(bool active)
+{
+    if (g_buzzActive == active && g_buzzPlaying == active)
+    {
+            if (active && g_buzzReady && g_buzzPlaying)
+            ma_sound_set_volume(&g_buzz, effectiveSfx(g_buzzBaseVol));
+        return;
+    }
+    g_buzzActive = active;
+    if (active)
+    {
+        if (!ensureBuzzLoaded())
+        {
+            g_buzzActive = false;
+            return;
+        }
+        ma_sound_set_volume(&g_buzz, effectiveSfx(g_buzzBaseVol));
+        if (!g_buzzPlaying)
+        {
+            ma_sound_seek_to_pcm_frame(&g_buzz, 0);
+            ma_result r = ma_sound_start(&g_buzz);
+            if (r == MA_SUCCESS)
+            {
+                g_buzzPlaying = true;
+                std::cout << "[Audio] Ambient buzz ON (vol=" << effectiveSfx(g_buzzBaseVol) << ")\n";
+            }
+            else
+            {
+                std::cout << "[Audio] No se pudo start ambient buzz (" << (int)r << ")\n";
+                g_buzzPlaying = false;
+                g_buzzActive = false;
+            }
+        }
+    }
+    else
+    {
+        if (g_buzzReady)
+        {
+            ma_sound_stop(&g_buzz);
+            g_buzzPlaying = false;
+        }
+        std::cout << "[Audio] Ambient buzz OFF\n";
+    }
+}
+
 void AudioBgm_Update(float deltaTime, bool gameActive)
 {
     if (deltaTime < 0.0f)
         deltaTime = 0.0f;
     if (deltaTime > 0.25f)
         deltaTime = 0.25f;
+
+    updateAdmiracionAlarm(deltaTime);
 
     if (gameActive)
     {
@@ -535,7 +821,6 @@ void AudioBgm_Update(float deltaTime, bool gameActive)
     if (g_mode != BgmMode::GameAmbient)
         return;
 
-    // Luces apagadas: no hay musica
     if (g_blackoutMute)
     {
         if (g_soundReady && ma_sound_is_playing(&g_bgm) == MA_TRUE)
@@ -709,7 +994,6 @@ void AudioBgm_ProximitySetVolume(float volume)
 
     volume = effectiveSfx(volume);
 
-    // Umbral muy bajo: el archivo es desproporcionadamente fuerte
     const float startThreshold = 0.0004f;
 
     if (volume < startThreshold)

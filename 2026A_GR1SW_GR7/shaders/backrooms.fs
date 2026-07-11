@@ -47,10 +47,14 @@ uniform sampler2D texture_diffuse1;
 uniform sampler2D texture_specular1;
 uniform float shininess;
 uniform bool use_specular_map;
-// true = muros del nivel Backrooms. false = props (escritorio, cajas, etc.)
+// true = paredes del mapa; false = props
 uniform bool applyLevelWallpaper;
-// true = modo negro total (APAGAR LUCES): sin fill, paneles apagados
+// true = blackout
 uniform bool lightsBlackout;
+// 1.0 = modo admiracion
+uniform float admiracionAmount;
+// 0..1 parpadeo de las luces en admiracion
+uniform float admiracionFlicker;
 
 vec3 CalcDirLight(DirLight light, vec3 normal, vec3 viewDir, vec3 albedo);
 vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, vec3 albedo, bool isCeiling);
@@ -58,20 +62,19 @@ vec3 CalcSpotLight(SpotLight light, vec3 normal, vec3 fragPos, vec3 viewDir, vec
 
 void main()
 {
-    // 1.0 = panal | ~0.58 = intermedio | ~0.30 = lavado (solo nivel)
+    // Fuerza del patron de pared
     const float WALL_PATTERN_STRENGTH = 0.58;
 
     vec3 albedo = vec3(texture(texture_diffuse1, TexCoords));
     vec3 norm = normalize(Normal);
 
-    // Invertir back-face PRIMERO; techo solo por normal (no gl_FrontFacing).
+    // Invertir normales de back-face
     if (!gl_FrontFacing)
         norm = -norm;
 
     bool isCeiling = (norm.y < -0.45);
     bool isFloor   = (norm.y > 0.55);
     bool isWall    = (!isCeiling) && (!isFloor);
-    // Wallpaper SOLO en el mapa; no cajones/rollos de props
     bool levelWall = applyLevelWallpaper && isWall;
 
     if (levelWall)
@@ -82,24 +85,34 @@ void main()
         albedo = chroma * softL;
     }
 
-    // Blackout: paneles fluorescentes del techo se ven APAGADOS (gris oscuro)
-    // aunque la linterna los apunte (albedo blanco ya no se ve "encendido").
+    // Paneles de techo: gris si estan apagados
     float ceilingPanelMask = 0.0;
+    float admPanelOff = 0.0; // 0 = encendido, 1 = apagado total del objeto lampara
     if (isCeiling)
     {
         float cLuma = dot(albedo, vec3(0.299, 0.587, 0.114));
         ceilingPanelMask = smoothstep(0.50, 0.78, cLuma);
         if (lightsBlackout)
-            albedo = mix(albedo, vec3(0.10, 0.095, 0.085), ceilingPanelMask); // gris oscuro, no negro
+        {
+            albedo = mix(albedo, vec3(0.10, 0.095, 0.085), ceilingPanelMask);
+            admPanelOff = 1.0;
+        }
+        else if (admiracionAmount > 0.5)
+        {
+            float fl = clamp(admiracionFlicker, 0.0, 1.0);
+            admPanelOff = 1.0 - fl;
+            albedo = mix(albedo, vec3(0.10, 0.095, 0.085), ceilingPanelMask * admPanelOff);
+        }
     }
 
     vec3 viewDir = normalize(viewPos - FragPos);
 
-    // levelWall: luz en blanco + reaplicar albedo. Props: albedo real.
-    // Techo en blackout: NO usar albedo blanco de shade (evita focos "encendidos")
+    // Albedo de shade (paredes del mapa en blanco para la luz)
     vec3 shadeAlbedo = levelWall ? vec3(1.0) : albedo;
-    if (isCeiling && lightsBlackout)
+    if (isCeiling && (lightsBlackout || admPanelOff > 0.5))
         shadeAlbedo = albedo;
+    else if (isCeiling && admiracionAmount > 0.5 && admPanelOff > 0.01)
+        shadeAlbedo = mix(shadeAlbedo, albedo, ceilingPanelMask * admPanelOff);
 
     vec3 result = CalcDirLight(dirLight, norm, viewDir, shadeAlbedo);
 
@@ -128,27 +141,37 @@ void main()
 
     result += CalcSpotLight(spotLight, norm, FragPos, viewDir, shadeAlbedo);
 
+    // Paredes del nivel: aplicar iluminacion al albedo
+    bool admLit = (admiracionAmount > 0.5) && (admiracionFlicker > 0.05) && (!lightsBlackout);
     if (levelWall)
     {
-        float lightAmt = max(dot(result, vec3(0.299, 0.587, 0.114)), 0.0);
-        result = albedo * lightAmt;
+        if (admLit)
+        {
+            float aL = max(dot(albedo, vec3(0.299, 0.587, 0.114)), 1e-4);
+            vec3 redWallAlb = vec3(aL * 1.18, aL * 0.20, aL * 0.12);
+            vec3 wallAlb = mix(albedo, redWallAlb, 0.88);
+            result = result * wallAlb;
+        }
+        else
+        {
+            float lightAmt = max(dot(result, vec3(0.299, 0.587, 0.114)), 0.0);
+            result = albedo * lightAmt;
+        }
     }
 
     float distToCamera = length(viewPos - FragPos);
 
-    // Paneles de techo (nivel); en props isCeiling casi no aplica
+    // Paneles de techo
     if (isCeiling)
     {
         float panelMask = ceilingPanelMask;
-        if (lightsBlackout)
+        bool panelFullyOff = lightsBlackout || (admiracionAmount > 0.5 && admiracionFlicker < 0.05);
+        if (panelFullyOff)
         {
-            // Sin auto-emision: linterna solo revela panel mate apagado
-            // (ya se oscurecio el albedo arriba)
             float ceilExtinct = smoothstep(85.0, 165.0, distToCamera);
             result *= (1.0 - ceilExtinct * 0.88);
-            // Tope: paneles no pasan de gris muy oscuro aunque F este a tope
             float rL = max(dot(result, vec3(0.299, 0.587, 0.114)), 0.0);
-            float cap = mix(1.0, 0.22, panelMask); // paneles max gris oscuro legible
+            float cap = mix(1.0, 0.22, panelMask);
             if (rL > 1e-5)
                 result *= min(1.0, cap / rL);
         }
@@ -161,39 +184,76 @@ void main()
             nearVis = nearVis * nearVis * (3.0 - 2.0 * nearVis);
 
             float glow = litMask * nearVis;
+            float glowMul = (admiracionAmount > 0.5) ? clamp(admiracionFlicker, 0.0, 1.0) : 1.0;
+            glow *= glowMul;
 
             result *= mix(1.0, 1.45, glow * panelMask);
             result += albedo * 0.32 * glow * panelMask;
+            if (admiracionAmount > 0.5)
+                result += vec3(0.55, 0.06, 0.04) * glow * panelMask;
 
             float darkPanel = 1.0 - glow;
             result *= mix(1.0, mix(0.40, 0.035, panelMask), darkPanel);
+
+            if (admiracionAmount > 0.5 && admPanelOff > 0.01)
+            {
+                float rL = max(dot(result, vec3(0.299, 0.587, 0.114)), 0.0);
+                float cap = mix(1.0, 0.22, panelMask);
+                float dimScale = mix(1.0, min(1.0, cap / max(rL, 1e-5)), admPanelOff * panelMask);
+                result *= dimScale;
+            }
 
             float ceilExtinct = smoothstep(85.0, 165.0, distToCamera);
             result *= (1.0 - ceilExtinct * 0.88);
         }
     }
 
-    // Fill del 5818e14 solo en modo claro; negro total = sin relleno
-    if (!isCeiling && !lightsBlackout)
+    // Fill ambiente solo con luces encendidas
+    bool noAmbientFill = lightsBlackout
+        || (admiracionAmount > 0.5 && admiracionFlicker < 0.05);
+    if (!isCeiling && !noAmbientFill)
     {
         float fill = isFloor ? 0.014 : 0.020;
         result += albedo * fill;
+        if (admiracionAmount > 0.5)
+            result += vec3(0.025, 0.003, 0.002) * albedo * clamp(admiracionFlicker, 0.0, 1.0);
     }
 
-    if (levelWall)
+    // Reaplicar el color del wallpaper en paredes
+    if (levelWall && !admLit)
     {
         float aL = max(dot(albedo, vec3(0.299, 0.587, 0.114)), 1e-4);
         float rL = max(dot(result, vec3(0.299, 0.587, 0.114)), 0.0);
         result = albedo * (rL / aL);
     }
 
+    // Tinte rojo del modo admiracion
+    if (admiracionAmount > 0.5)
+    {
+        float fl = clamp(admiracionFlicker, 0.0, 1.0);
+        float L = max(dot(result, vec3(0.299, 0.587, 0.114)), 0.0);
+        vec3 redGrade = vec3(L * 1.22, L * 0.15, L * 0.10);
+        float gradeMix = 0.82 * max(fl, 0.10);
+        if (fl < 0.05)
+            gradeMix = 0.0;
+        if (isWall)
+            gradeMix = min(gradeMix + 0.10 * fl, 0.92);
+        result = mix(result, redGrade, gradeMix);
+        result += vec3(0.05, 0.005, 0.003) * admiracionAmount * fl;
+    }
+
     // Niebla a distancia
     float fogStart = 75.0;
     float fogEnd = 165.0;
     float fogFactor = smoothstep(fogStart, fogEnd, distToCamera);
-    result = mix(result, vec3(0.0), fogFactor);
+    vec3 fogColor = vec3(0.0);
+    if (admiracionAmount > 0.5)
+        fogColor = (admiracionFlicker < 0.05)
+            ? vec3(0.0)
+            : vec3(0.04, 0.005, 0.004);
+    result = mix(result, fogColor, fogFactor);
 
-    // Tone map por luminancia (no por canal: no reintroduce panal)
+    // Tone map
     float lumaIn = max(dot(result, vec3(0.299, 0.587, 0.114)), 1e-5);
     float mapped = (lumaIn / (lumaIn + 0.62)) * 1.22;
     mapped = min(mapped, 0.92 + mapped * 0.06);
@@ -245,7 +305,7 @@ vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, v
     }
     else if (isWall)
     {
-        // Charcos redondos en el plano de la pared (no triangulos de Lambert)
+        // Manchas de luz redondas en la pared
         float planeOff = abs(dot(toLight, normal));
         vec3 onPlane = toLight - normal * dot(toLight, normal);
         float radial = length(onPlane);
@@ -286,7 +346,6 @@ vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, v
 
     vec3 ambient = light.ambient * albedo * attenuation * ambShape;
     vec3 diffuse = light.diffuse * diff * albedo * attenuation * difShape;
-    // Specular bajo en paredes: no remarcar flechas del wallpaper
     vec3 specularValue = use_specular_map ? vec3(texture(texture_specular1, TexCoords)) : vec3(0.1);
     float specMul = isWall ? 0.06 : 1.0;
     vec3 specular = light.specular * spec * specularValue * attenuation * difShape * specMul;
@@ -313,8 +372,7 @@ vec3 CalcSpotLight(SpotLight light, vec3 normal, vec3 fragPos, vec3 viewDir, vec
 
     vec3 lightDir = -rayDir;
     float ndotl = max(dot(normal, lightDir), 0.0);
-    // Blackout: facing casi plano y BAJO (tono pared "oscura" de la captura),
-    // sin saltos izq/der ni lavado blanco (no usar diff=1.0).
+    // En blackout la linterna ilumina las paredes de forma mas pareja
     float diff = lightsBlackout
         ? mix(0.58, 0.66, ndotl)
         : (ndotl * 0.75 + 0.25);

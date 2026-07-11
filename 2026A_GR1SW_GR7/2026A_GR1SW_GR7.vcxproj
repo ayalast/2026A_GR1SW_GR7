@@ -148,6 +148,8 @@
     <ClCompile Include="Dependencias\Library\glad.c" />
     <ClCompile Include="src\main.cpp" />
     <ClCompile Include="src\audio_bgm.cpp" />
+    <ClCompile Include="src\game_lights.cpp" />
+    <ClCompile Include="src\game_ui.cpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="sounds\S1.mp3" />

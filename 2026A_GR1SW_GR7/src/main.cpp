@@ -13,13 +13,6 @@
 #include <cstdio>
 #include <cstring>
 #include <unordered_map>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <process.h>
-#endif
 
 // Incluimos Assimp SOLO para probar que el vinculador (Linker) no de errores.
 #include <assimp/Importer.hpp>
@@ -32,12 +25,26 @@
 #include <collisions.h>
 
 #include "audio_bgm.h"
+#include "game_lights.h"
+#include "game_ui.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 
-// Volumen de la musica de fondo: bajo = se oye "a la distancia" (no tapa el ambiente).
-// ~1/4 del valor anterior (0.18) para que se oiga muy de fondo / a la distancia
+// ---------------------------------------------------------------------------
+// Orden del archivo:
+//   1) globals, camara, estados
+//   2) structs (Instance, anchors, etc.)
+//   3) utilidades / bounds / spawn / camaras / payphones
+//   4) dibujo y sombras
+//   5) colisiones
+//   6) modos de luz (normal / blackout / admiracion)  [grilla: game_lights]
+//   7) main: carga, splash, loop
+//   8) callbacks (input, mouse, resize)
+// UI/menus: game_ui   |   audio: audio_bgm   |   luces techo: game_lights
+// ---------------------------------------------------------------------------
+
+// Volumen bajo de la musica de fondo
 static const float BGM_DISTANT_VOLUME = 0.045f;
 
 // Callbacks
@@ -47,43 +54,26 @@ void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
 void processInput(GLFWwindow* window);
 void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
 
-// Settings (se actualizan al crear la ventana / resize)
+// Resolucion (se actualiza con el resize)
 unsigned int SCR_WIDTH = 1280;
 unsigned int SCR_HEIGHT = 720;
 
-// Estados de la app: no mostrar 3D congelado antes de poder jugar
-enum class AppState
-{
-    Menu,      // COMENZAR / SALIR
-    FadeIn,    // fundido de negro al mundo
-    Playing,   // jugando
-    Paused     // CONTINUAR / SALIR
-};
-static AppState appState = AppState::Menu;
-static float fadeBlack = 1.0f;          // 1 = negro total, 0 = sin overlay
-static const float FADE_IN_SECONDS = 0.65f; // fundido rapido (< 1 s)
-static bool uiClickLatch = false;       // evita multi-click el mismo frame
+// AppState esta en game_ui.h
+AppState appState = AppState::Menu;
+static float fadeBlack = 1.0f;
+static const float FADE_IN_SECONDS = 0.65f;
+static bool uiClickLatch = false;
 
-// Culling al DIBUJAR (props ya precargados en splash).
-// Antes 55u: los objetos "aparecian de golpe" al acercarse (poco realista).
-// Radio muy grande ≈ se ven en el fondo; la niebla del shader (~75-165u) los suaviza.
+// Radios de dibujo / luces / sombras
 static const float STREAM_DRAW_RADIUS   = 500.0f;
-// Sombras: un poco mas cerca (coste); no afectan el pop-in del mesh
 static const float STREAM_SHADOW_RADIUS = 80.0f;
-// Valores exactos del commit 5818e14 (modo luces encendidas)
 static const float STREAM_LIGHT_RADIUS  = 100.0f;
 static const int   STREAM_MAX_POINT_LIGHTS = 48;
 
-// --- Iteracion de iluminacion (arranque SUPER rapido) ---
-// true  = solo mapa visual + colisiones + luces. Sin props, border, anclas de pared,
-//         busqueda de spawn, settle de 2s, ni menu de inicio (entra directo al juego).
-// false = carga completa (demo / entrega con todos los props).
-// En bryan/mejoras-iluminacion-ui: false (probar todo junto).
-// En feature/iluminacion-rapida: true (iterar luces rapido).
+// true = carga rapida solo mapa+luces (debug); false = demo completa
 static const bool LIGHTING_FAST_LOAD = false;
 
-// Camara: valores del repo original (commit a7354ab / main de GitHub)
-// Position (0, 0, 3), Yaw -90, Pitch 0. NO usar floorY+1.7 (escala del mapa es mayor).
+// Camara
 Camera camera(glm::vec3(0.0f, 0.0f, 3.0f));
 float lastX = 640.0f;
 float lastY = 360.0f;
@@ -93,70 +83,37 @@ bool firstMouse = true;
 float deltaTime = 0.0f;
 float lastFrame = 0.0f;
 
-// Posición del nivel
+// Posicion del nivel
 glm::vec3 backroomsPos(0.0f, -3.0f, 0.0f);
 
-// Manager de colisiones
+// Colisiones
 CollisionManager colManager;
 
 bool flashlightOn = false;
 
-// Head-bob / sway al caminar (estilo Minecraft): se ve en camara y en la linterna
+// Balanceo de camara al caminar
 static float headBobTimer = 0.0f;
-static float headBobAmount = 0.0f; // 0..1 suavizado
+static float headBobAmount = 0.0f;
 static glm::vec3 headBobOffset(0.0f);
 static bool playerIsWalking = false;
 
-// UI hitboxes (menu 1920x1080, ny desde arriba). Coinciden con _gen_pause_menu.py
-// Pausa: 0.28 CONTINUAR | 0.355 LUCES | 0.43 ADMIRACION | 0.505 REINICIAR | 0.58 SALIR
-// Sliders: 0.71 / 0.77 / 0.83   track x 0.40..0.74
-static bool uiHitButtonAt(double mx, double my, double cy, double hw = 0.12, double hh = 0.030)
-{
-    if (SCR_WIDTH == 0 || SCR_HEIGHT == 0) return false;
-    double nx = mx / (double)SCR_WIDTH;
-    double ny = my / (double)SCR_HEIGHT;
-    const double cx = 0.5;
-    return nx > cx - hw && nx < cx + hw && ny > cy - hh && ny < cy + hh;
-}
-static bool uiHitPrimaryButton(double mx, double my)
-{
-    // Menu inicio: COMENZAR; en pausa: CONTINUAR
-    return uiHitButtonAt(mx, my, (appState == AppState::Paused) ? 0.28 : 0.546);
-}
-static bool uiHitSecondaryButton(double mx, double my)
-{
-    // Menu inicio: SALIR; en pausa: APAGAR/ENCENDER LUCES
-    return uiHitButtonAt(mx, my, (appState == AppState::Paused) ? 0.355 : 0.634);
-}
-static bool uiHitAdmiracionButton(double mx, double my)
-{
-    // Solo pausa: MODO ADMIRACION
-    return uiHitButtonAt(mx, my, 0.43);
-}
-static bool uiHitTertiaryButton(double mx, double my)
-{
-    // Solo pausa: REINICIAR
-    return uiHitButtonAt(mx, my, 0.505);
-}
-static bool uiHitQuaternaryButton(double mx, double my)
-{
-    // Solo pausa: SALIR
-    return uiHitButtonAt(mx, my, 0.58);
-}
-
-// Presentacion de luces (pausa)
+// UI hitboxes: game_ui.cpp
+// Modos de iluminacion (menu de pausa)
 enum class LightPresentation
 {
-    Normal,     // luces encendidas (5818e14)
-    Blackout,   // negro total + linterna
-    Admiracion  // stub: futuro luz roja (por ahora = Normal)
+    Normal,
+    Blackout,
+    Admiracion
 };
 static LightPresentation lightPresentation = LightPresentation::Normal;
-
-// Compat: blackout total
 static bool lightsBlackoutMode = false;
 
-// Sliders de volumen en pausa (0=none, 1=master, 2=music, 3=sfx)
+// Apagones aleatorios dentro del modo admiracion
+static float admBlackoutTimer = 0.0f;
+static float admBlackoutNext  = 16.0f;
+static float g_admFlicker     = 1.0f;
+
+// Arrastre de sliders de volumen (0 = ninguno)
 static int g_volDrag = 0;
 
 static float distXZ(const glm::vec3& a, const glm::vec3& b)
@@ -534,9 +491,7 @@ std::vector<Instance> generatePhoneBooths(const AABB& roomBounds, const AABB& bo
     std::mt19937 rng(rd());
 
     const int maxAttempts = 30000;
-    // El payphone.obj de Juan viene ~19.7u de alto (vs techo mapa ~7u).
-    // Escala vieja 1.3-1.7 dejaba cabinas de 25-33u (gigantes).
-    // Objetivo: alto mundo ~2.4-3.0u (cabina humana bajo el techo).
+    // El modelo del telefono es muy grande; se escala para que quepa bajo el techo.
     const float boothHeight = std::max(0.001f, boothBounds.max.y - boothBounds.min.y);
     const float scaleMin = 2.4f / boothHeight;
     const float scaleMax = 3.0f / boothHeight;
@@ -694,48 +649,37 @@ void addFurnitureCollisions(
         manager.addStaticBox(buildScaledBounds(localBounds, instance.position, uniformScale));
 }
 
-struct CeilingLight
-{
-    glm::vec3 position;
-    // CLARO = layout con zonas (ex "modo oscuro" 0319): lit + bolsas dark
-    bool onClear = true;
-    // OSCURO total = todo el mapa sin techo (solo linterna)
-    bool onTotalBlack = false;
-    bool isOn = true;
-};
-
 static std::vector<CeilingLight>* g_ceilingLightsPtr = nullptr;
-
-// Aplica el modo actual a cada lampara (sin regenerar el mapa).
-static void applyCeilingLightMode(std::vector<CeilingLight>& lights)
-{
-    int on = 0, off = 0;
-    for (CeilingLight& cl : lights)
-    {
-        // blackoutMode true = negro total; false = modo claro (zonas 0319)
-        cl.isOn = lightsBlackoutMode ? cl.onTotalBlack : cl.onClear;
-        if (cl.isOn) ++on; else ++off;
-    }
-    std::cout << "[Light] Modo " << (lightsBlackoutMode ? "NEGRO TOTAL (solo linterna)" : "CLARO (5818e14 exacto)")
-              << " -> ON=" << on << " OFF=" << off << "\n";
-}
 
 static void applyLightPresentation()
 {
     lightsBlackoutMode = (lightPresentation == LightPresentation::Blackout);
     if (g_ceilingLightsPtr)
-        applyCeilingLightMode(*g_ceilingLightsPtr);
+        applyCeilingLightMode(*g_ceilingLightsPtr, lightsBlackoutMode);
     AudioBgm_SetBlackoutMute(lightsBlackoutMode);
+    const bool adm = (lightPresentation == LightPresentation::Admiracion);
+    AudioBgm_AdmiracionAlarmSetActive(adm);
+    AudioBgm_AmbientBuzzSetActive(lightPresentation == LightPresentation::Normal);
+    if (!adm)
+    {
+        admBlackoutTimer = 0.0f;
+        admBlackoutNext  = 4.0f;
+        g_admFlicker     = 1.0f;
+    }
+    else
+    {
+        admBlackoutTimer = 0.0f;
+        admBlackoutNext  = 3.0f + static_cast<float>(std::rand() % 3001) / 1000.0f;
+    }
 
     const char* name = "NORMAL";
     if (lightPresentation == LightPresentation::Blackout) name = "BLACKOUT";
-    else if (lightPresentation == LightPresentation::Admiracion) name = "ADMIRACION (stub)";
+    else if (lightPresentation == LightPresentation::Admiracion) name = "ADMIRACION";
     std::cout << "[UI] Presentacion luces -> " << name << "\n";
 }
 
 static void toggleLightsBlackoutMode()
 {
-    // Toggle Normal <-> Blackout (si venia de Admiracion y apaga -> Blackout)
     if (lightPresentation == LightPresentation::Blackout)
         lightPresentation = LightPresentation::Normal;
     else
@@ -751,126 +695,11 @@ static void toggleAdmiracionMode()
         lightPresentation = LightPresentation::Admiracion; // sale de blackout al entrar
     applyLightPresentation();
     std::cout << "[UI] MODO ADMIRACION "
-              << (lightPresentation == LightPresentation::Admiracion ? "ON (luz roja: pendiente)" : "OFF")
+              << (lightPresentation == LightPresentation::Admiracion ? "ON (rojo + alarma + monstruo)" : "OFF")
               << "\n";
 }
 
-// ============================================================================
-// GENERAR LUCES DE TECHO
-// Modo CLARO  = EXACTO commit 5818e14 (zonas dark/lit + tubos)
-// Modo OSCURO = TODAS apagadas (negro total + linterna)
-// ============================================================================
-void findCeilingLights(const Model& model, const glm::vec3& worldOffset, std::vector<CeilingLight>& lights)
-{
-    (void)model;
-    // Semilla fija: zonas dark/lit reproducibles (idéntica a 5818e14)
-    std::mt19937 rng(20260710u);
-    std::uniform_real_distribution<float> roll(0.0f, 1.0f);
-
-    // === VARIABLES DE CALIBRACIÓN (mismas del grupo / 5818e14) ===
-    float offsetX = 2.9f;
-    float offsetZ = -2.3f;
-    float spacingX = 6.0f;
-    float spacingZ = 8.0f;
-    // ==================================================
-
-    float xMin = -182.4f + worldOffset.x;
-    float xMax = 194.8f + worldOffset.x;
-    float zMin = -185.7f + worldOffset.z;
-    float zMax = 191.5f + worldOffset.z;
-
-    float ceilY = 8.565f + worldOffset.y - 1.2f;
-
-    // Zonas grandes: pasillos/cuartos enteros oscuros (commit 5818e14)
-    const float zoneSize = 28.0f;
-    using ZoneKey = std::pair<int, int>;
-    struct ZoneKeyHash
-    {
-        size_t operator()(const ZoneKey& k) const noexcept
-        {
-            return std::hash<int>{}(k.first) ^ (std::hash<int>{}(k.second) << 1);
-        }
-    };
-    auto zoneKey = [zoneSize](float x, float z) -> ZoneKey {
-        int ix = static_cast<int>(std::floor(x / zoneSize));
-        int iz = static_cast<int>(std::floor(z / zoneSize));
-        return { ix, iz };
-    };
-
-    // Primera pasada: decidir si cada celda es dark (true) o lit (false)
-    std::unordered_map<ZoneKey, bool, ZoneKeyHash> zoneIsDark;
-    for (float x = xMin + spacingX * 0.5f + offsetX; x < xMax; x += spacingX)
-    {
-        for (float z = zMin + spacingZ * 0.5f + offsetZ; z < zMax; z += spacingZ)
-        {
-            ZoneKey k = zoneKey(x, z);
-            if (zoneIsDark.find(k) != zoneIsDark.end())
-                continue;
-            // ~38% de celdas oscuras de entrada
-            zoneIsDark[k] = roll(rng) < 0.38f;
-        }
-    }
-
-    // Segunda pasada: agrupar vecinos (manchas / pasillos continuos)
-    std::unordered_map<ZoneKey, bool, ZoneKeyHash> zoneDarkSmoothed = zoneIsDark;
-    for (const auto& kv : zoneIsDark)
-    {
-        const int ix = kv.first.first;
-        const int iz = kv.first.second;
-        int darkNeighbors = 0;
-        for (int dx = -1; dx <= 1; ++dx)
-        {
-            for (int dz = -1; dz <= 1; ++dz)
-            {
-                if (dx == 0 && dz == 0) continue;
-                ZoneKey nk{ ix + dx, iz + dz };
-                auto it = zoneIsDark.find(nk);
-                if (it != zoneIsDark.end() && it->second)
-                    darkNeighbors++;
-            }
-        }
-        if (darkNeighbors >= 2)
-            zoneDarkSmoothed[kv.first] = true;
-        else if (darkNeighbors == 0 && kv.second && roll(rng) < 0.45f)
-            zoneDarkSmoothed[kv.first] = false;
-    }
-
-    lights.clear();
-    int onCount = 0;
-    int offCount = 0;
-    for (float x = xMin + spacingX * 0.5f + offsetX; x < xMax; x += spacingX)
-    {
-        for (float z = zMin + spacingZ * 0.5f + offsetZ; z < zMax; z += spacingZ)
-        {
-            CeilingLight cl;
-            cl.position = glm::vec3(x, ceilY, z);
-
-            ZoneKey k = zoneKey(x, z);
-            bool darkZone = zoneDarkSmoothed.count(k) ? zoneDarkSmoothed[k] : false;
-
-            // Layout EXACTO 5818e14 para modo claro
-            if (darkZone)
-                cl.onClear = roll(rng) < 0.04f; // casi todas apagadas
-            else
-                cl.onClear = roll(rng) > 0.08f; // casi todas encendidas
-
-            // Negro total: ninguna
-            cl.onTotalBlack = false;
-
-            cl.isOn = lightsBlackoutMode ? cl.onTotalBlack : cl.onClear;
-            if (cl.onClear) onCount++;
-            else offCount++;
-            lights.push_back(cl);
-        }
-    }
-
-    std::cout << "Ceiling lights (5818e14 clear layout): total=" << lights.size()
-              << " clear-ON=" << onCount << " clear-OFF=" << offCount
-              << " zone=" << zoneSize << "u | negro-total=0 tubes"
-              << " | actual=" << (lightsBlackoutMode ? "NEGRO" : "CLARO=5818e14") << "\n";
-    std::cout << "[Light] ENCENDER = iluminacion exacta 5818e14. APAGAR = mapa negro + linterna.\n";
-}
-
+// Luces de techo: ver game_lights.cpp (findCeilingLights / applyCeilingLightMode)
 
 // ============================================================================
 // OBTENER CENTRO LOCAL DE LAMPARA
@@ -1075,13 +904,16 @@ int main() {
     unsigned int digitsTex = loadUiTexture("textures/digits.png");
     unsigned int barBgTex = 0;
     unsigned int barFillTex = 0;
+    unsigned int barGlowTex = 0;
+    unsigned int barKnobTex = 0;
+    unsigned int barKnobEdgeTex = 0;
     {
-        // texturas 1x1 para barra de progreso
-        auto solidTex = [](unsigned char r, unsigned char g, unsigned char b) {
+        // texturas 1x1 para barra de progreso / sliders pausa
+        auto solidTex = [](unsigned char r, unsigned char g, unsigned char b, unsigned char a = 255) {
             unsigned int t = 0;
             glGenTextures(1, &t);
             glBindTexture(GL_TEXTURE_2D, t);
-            unsigned char px[] = { r, g, b, 255 };
+            unsigned char px[] = { r, g, b, a };
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -1089,7 +921,10 @@ int main() {
             return t;
         };
         barBgTex = solidTex(40, 44, 52);
-        barFillTex = solidTex(200, 180, 90);
+        barFillTex = solidTex(235, 205, 105);
+        barGlowTex = solidTex(255, 230, 140, 255);
+        barKnobTex = solidTex(250, 230, 150);
+        barKnobEdgeTex = solidTex(170, 140, 60);
     }
 
     float loadProgress = 0.0f; // 0..1 realista por etapas ponderadas
@@ -1334,7 +1169,7 @@ int main() {
     // --- ETAPA 5: luces de techo (rejilla CPU, no lee el mesh) ---
     if (!drawSplashFrame("Backrooms - Preparando luces...", progressBase + W_LIGHTS * 0.1f)) { glfwTerminate(); return 0; }
     std::vector<CeilingLight> ceilingLights;
-    findCeilingLights(*backroomsModel, backroomsPos, ceilingLights);
+    findCeilingLights(backroomsPos, ceilingLights, lightsBlackoutMode);
     g_ceilingLightsPtr = &ceilingLights;
     progressBase += W_LIGHTS;
     if (!drawSplashFrame("Backrooms - Luces listas", progressBase)) { glfwTerminate(); return 0; }
@@ -1472,6 +1307,8 @@ int main() {
         "sounds/voice_distant_1.ogg",
         "sounds/voice_distant_2.ogg",
         "sounds/voice_distant_3.ogg");
+    AudioBgm_AdmiracionAlarmSetPath("sounds/admiracion_alarm.wav");
+    AudioBgm_AmbientBuzzSetPath("sounds/buzz_harmonic.mp3");
     progressBase += W_DEMON;
     if (!drawSplashFrame("Backrooms - Entidad lista", progressBase)) { AudioBgm_Shutdown(); glfwTerminate(); return 0; }
 
@@ -1683,6 +1520,8 @@ int main() {
         glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
         firstMouse = true;
         lastFrame = static_cast<float>(glfwGetTime());
+        AudioBgm_EnterGameAmbient();
+        AudioBgm_AmbientBuzzSetActive(lightPresentation == LightPresentation::Normal);
         std::cout << "[UI] LIGHTING_FAST_LOAD: entrada directa al juego (sin menu).\n";
         std::cout << "[UI] Pon LIGHTING_FAST_LOAD=false para carga/demo completa.\n";
     }
@@ -1707,6 +1546,7 @@ int main() {
 
         // BGM: en juego hace rachas/silencios; en menu no hace nada (loop fijo)
         // Telefono lejano solo en juego activo (Playing/FadeIn), no en menu/pausa
+        // Alarma admiracion se actualiza siempre (tambien en pausa si el modo esta ON)
         AudioBgm_Update(deltaTime, appState == AppState::Playing || appState == AppState::FadeIn);
 
         processInput(window);
@@ -1714,7 +1554,12 @@ int main() {
         // ---------- MENU / PAUSA: solo UI 2D (sin mundo 3D) ----------
         if (appState == AppState::Menu || appState == AppState::Paused)
         {
-            AudioBgm_ProximitySetVolume(0.0f); // no asustar en menu/pausa
+            // En pausa con Admiracion: monstruo "cerca" a nivel tenso bajo (no silencio total)
+            if (appState == AppState::Paused
+                && lightPresentation == LightPresentation::Admiracion)
+                AudioBgm_ProximitySetVolume(0.024f);
+            else
+                AudioBgm_ProximitySetVolume(0.0f);
             int w = 0, h = 0;
             glfwGetFramebufferSize(window, &w, &h);
             if (w > 0 && h > 0)
@@ -1733,18 +1578,15 @@ int main() {
             }
             drawFullscreenTex(uiTex, 0.0f, 1.0f, true);
 
-            // --- Sliders: solo el relleno/knob sobre las pistas de la textura de pausa ---
-            // Textura: labels MASTER/MUSICA/EFECTOS + tracks en ny 0.71 / 0.77 / 0.83
-            // track x 0.38..0.72 (debe coincidir con tools/_gen_pause_menu.py)
+            // Relleno de sliders de volumen sobre la textura de pausa
             if (appState == AppState::Paused)
             {
                 auto nyToNdc = [](float ny) { return 1.0f - 2.0f * ny; };
-                // Layout = tools/_gen_pause_menu.py (TRACK 0.40..0.74, filas 0.71/0.77/0.83)
-                const float trackX0 = 0.40f, trackX1 = 0.74f;
-                const float sliderNy[3] = { 0.71f, 0.77f, 0.83f };
-                // Fill DENTRO del track (inset ~3px) — sin knob rectangular que se salga
+                const PauseSliderLayout sl = getPauseSliderLayout();
+                const float trackX0 = sl.trackX0, trackX1 = sl.trackX1;
+                const float* sliderNy = sl.sliderNy;
                 const float insetX = 0.004f;
-                const float trackHalfH_ny = 0.0065f;
+                const float trackHalfH_ny = 0.0085f;
 
                 auto drawSliderFill = [&](float ny, float value01) {
                     value01 = std::max(0.0f, std::min(1.0f, value01));
@@ -1755,8 +1597,33 @@ int main() {
                     const float y0 = yNdc - halfH;
                     const float y1 = yNdc + halfH;
                     const float xf = x0 + (x1 - x0) * value01;
-                    if (xf > x0 + 0.003f)
+
+                    if (xf > x0 + 0.002f)
+                    {
+                        const float g = halfH * 0.85f;
+                        drawNdcTexturedQuad(x0 - 0.004f, y0 - g, xf + 0.004f, y1 + g,
+                            barGlowTex, 0, 0, 1, 1, 0.28f);
                         drawNdcTexturedQuad(x0, y0, xf, y1, barFillTex, 0, 0, 1, 1, 1.0f);
+                        const float hiH = halfH * 0.35f;
+                        drawNdcTexturedQuad(x0, y1 - hiH, xf, y1, barGlowTex, 0, 0, 1, 1, 0.55f);
+                    }
+
+                    // Knob del valor actual
+                    const float kOuter = 0.014f;
+                    const float kInner = 0.010f;
+                    const float kAspect = 1.15f;
+                    float kx = xf;
+                    if (value01 < 0.001f)
+                        kx = x0;
+                    drawNdcTexturedQuad(kx - kOuter * 1.7f, yNdc - kOuter * 1.7f * kAspect,
+                        kx + kOuter * 1.7f, yNdc + kOuter * 1.7f * kAspect,
+                        barGlowTex, 0, 0, 1, 1, 0.30f);
+                    drawNdcTexturedQuad(kx - kOuter, yNdc - kOuter * kAspect,
+                        kx + kOuter, yNdc + kOuter * kAspect,
+                        barKnobEdgeTex, 0, 0, 1, 1, 1.0f);
+                    drawNdcTexturedQuad(kx - kInner, yNdc - kInner * kAspect,
+                        kx + kInner, yNdc + kInner * kAspect,
+                        barKnobTex, 0, 0, 1, 1, 1.0f);
                 };
 
                 if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS)
@@ -1849,7 +1716,7 @@ int main() {
         const glm::vec3 eyeFront = camera.Front;
         const glm::vec3 eyeUp = camera.Up;
 
-        // Proximidad monstruo: volumen sube al acercarse (max muy bajo: el mp3 es fuerte)
+        // Volumen de la entidad segun distancia (en admiracion se oye mas cerca)
         {
             float minDemonDist = 1e9f;
             for (const Instance& demon : demonInstances)
@@ -1858,7 +1725,6 @@ int main() {
                 if (d < minDemonDist)
                     minDemonDist = d;
             }
-            // Empieza a oirse ~48u; max cerca ~5u. Curva suave (smoothstep).
             const float hearFar = 48.0f;
             const float hearNear = 5.0f;
             const float maxProxVol = 0.035f; // techo intencional (archivo desproporcionado)
@@ -1868,21 +1734,95 @@ int main() {
                 t = 1.0f - glm::clamp((minDemonDist - hearNear) / (hearFar - hearNear), 0.0f, 1.0f);
                 t = t * t * (3.0f - 2.0f * t); // smoothstep
             }
-            AudioBgm_ProximitySetVolume(t * maxProxVol);
+            float proxVol = t * maxProxVol;
+            if (lightPresentation == LightPresentation::Admiracion)
+            {
+                const float admProxFloor = 0.024f;
+                const float admProxCap   = 0.032f;
+                proxVol = glm::clamp(glm::max(proxVol, admProxFloor), 0.0f, admProxCap);
+                if (AudioBgm_AdmiracionAlarmIsPlaying())
+                    proxVol *= 0.82f;
+            }
+            AudioBgm_ProximitySetVolume(proxVol);
+        }
+
+        const bool admiracionOn = (lightPresentation == LightPresentation::Admiracion);
+        float admFlicker = 1.0f;
+        bool admTotalBlackout = false;
+        if (admiracionOn)
+        {
+            // Timers de apagon total en admiracion
+            if (appState == AppState::Playing)
+            {
+                if (admBlackoutTimer > 0.0f)
+                {
+                    admBlackoutTimer -= deltaTime;
+                    if (admBlackoutTimer <= 0.0f)
+                    {
+                        admBlackoutTimer = 0.0f;
+                        admBlackoutNext = 2.5f + static_cast<float>(std::rand() % 3001) / 1000.0f;
+                        std::cout << "[Admiracion] Luces de emergencia vuelven. Proximo apagon ~"
+                                  << admBlackoutNext << "s\n";
+                    }
+                }
+                else
+                {
+                    admBlackoutNext -= deltaTime;
+                    if (admBlackoutNext <= 0.0f)
+                    {
+                        admBlackoutTimer = 1.5f;
+                        std::cout << "[Admiracion] APAGON TOTAL ~" << admBlackoutTimer
+                                  << "s (usa la linterna F)\n";
+                    }
+                }
+            }
+
+            admTotalBlackout = (admBlackoutTimer > 0.0f);
+            if (admTotalBlackout)
+            {
+                admFlicker = 0.0f;
+            }
+            else
+            {
+                const float gt = static_cast<float>(glfwGetTime());
+                admFlicker = 0.72f + 0.22f * std::sin(gt * 9.0f) * std::sin(gt * 3.7f);
+                const float frac = gt * 0.37f - std::floor(gt * 0.37f);
+                if (frac < 0.04f)
+                    admFlicker *= 0.35f;
+                admFlicker = glm::clamp(admFlicker, 0.18f, 1.0f);
+            }
+            g_admFlicker = admFlicker;
+        }
+        else
+        {
+            g_admFlicker = 1.0f;
         }
 
         // Iluminacion (lit/dark + techos coherentes + linterna que sigue la mirada)
         backroomsShader->setVec3("viewPos", eyePos);
         backroomsShader->setFloat("shininess", 30.0f);
-        backroomsShader->setBool("lightsBlackout", lightsBlackoutMode);
+        backroomsShader->setBool("lightsBlackout",
+            lightsBlackoutMode || (admiracionOn && admTotalBlackout));
+        backroomsShader->setFloat("admiracionAmount", admiracionOn ? 1.0f : 0.0f);
+        backroomsShader->setFloat("admiracionFlicker", admiracionOn ? admFlicker : 1.0f);
         backroomsShader->setVec3("dirLight.direction", glm::vec3(-0.2f, -1.0f, -0.3f));
 
-        // Negro total: casi sin relleno global. Claro: relleno suave habitual.
-        if (lightsBlackoutMode)
+        // Direccional segun modo de luces
+        if (lightsBlackoutMode || (admiracionOn && admTotalBlackout))
         {
             backroomsShader->setVec3("dirLight.ambient", glm::vec3(0.0f));
             backroomsShader->setVec3("dirLight.diffuse", glm::vec3(0.0f));
             backroomsShader->setVec3("dirLight.specular", glm::vec3(0.0f));
+        }
+        else if (admiracionOn)
+        {
+            const float fillPulse = 0.55f + 0.45f * admFlicker;
+            backroomsShader->setVec3("dirLight.ambient",
+                glm::vec3(0.085f, 0.012f, 0.010f) * fillPulse);
+            backroomsShader->setVec3("dirLight.diffuse",
+                glm::vec3(0.18f, 0.025f, 0.02f) * admFlicker);
+            backroomsShader->setVec3("dirLight.specular",
+                glm::vec3(0.12f, 0.03f, 0.02f) * admFlicker);
         }
         else
         {
@@ -1892,15 +1832,18 @@ int main() {
         }
         int lightIndex = 0;
 
-        // Preferir luces ENCENDIDAS cercanas (en negro total ninguna isOn)
+        // Point lights de techo cercanas (si no hay apagon total)
         std::vector<size_t> nearLightIndices;
         nearLightIndices.reserve(64);
-        for (size_t i = 0; i < ceilingLights.size(); ++i)
+        if (!(admiracionOn && admTotalBlackout))
         {
-            if (!ceilingLights[i].isOn)
-                continue;
-            if (distXZ(camera.Position, ceilingLights[i].position) <= STREAM_LIGHT_RADIUS)
-                nearLightIndices.push_back(i);
+            for (size_t i = 0; i < ceilingLights.size(); ++i)
+            {
+                if (!ceilingLights[i].isOn)
+                    continue;
+                if (distXZ(camera.Position, ceilingLights[i].position) <= STREAM_LIGHT_RADIUS)
+                    nearLightIndices.push_back(i);
+            }
         }
         std::sort(nearLightIndices.begin(), nearLightIndices.end(), [&](size_t a, size_t b) {
             return distXZ(camera.Position, ceilingLights[a].position) < distXZ(camera.Position, ceilingLights[b].position);
@@ -1911,7 +1854,7 @@ int main() {
             size_t i = nearLightIndices[si];
             std::string base = "pointLights[" + std::to_string(lightIndex) + "].";
             backroomsShader->setVec3(base + "position", ceilingLights[i].position);
-            // Params EXACTOS commit 5818e14
+            // Atenuacion de las point lights
             backroomsShader->setFloat(base + "constant", 1.0f);
             backroomsShader->setFloat(base + "linear", 0.048f);
             backroomsShader->setFloat(base + "quadratic", 0.0055f);
@@ -1927,13 +1870,20 @@ int main() {
             if (minDistance < 15.0f)
                 monsterFactor = glm::clamp((minDistance - 4.0f) / 11.0f, 0.12f, 1.0f);
 
-            // Lit agradable (5818e14)
+            // Color de la luz (normal o admiracion)
             glm::vec3 baseColor(0.96f, 0.93f, 0.86f);
             glm::vec3 diffuse = baseColor * 0.46f * monsterFactor;
             glm::vec3 specular = baseColor * 0.07f * monsterFactor;
             glm::vec3 ambient = baseColor * 0.028f * monsterFactor;
+            if (admiracionOn)
+            {
+                const glm::vec3 redBase(1.0f, 0.12f, 0.08f);
+                diffuse  = redBase * (0.55f * admFlicker * monsterFactor);
+                ambient  = redBase * (0.10f * admFlicker * monsterFactor);
+                specular = redBase * (0.08f * admFlicker * monsterFactor);
+            }
 
-            // Fade 5818e14: desde 72u
+            // Fade con la distancia a la camara
             float distToCam = glm::distance(camera.Position, ceilingLights[i].position);
             float distanceFade = 1.0f - glm::clamp((distToCam - 72.0f) / 28.0f, 0.0f, 1.0f);
             diffuse *= distanceFade;
@@ -1946,8 +1896,8 @@ int main() {
             lightIndex++;
         }
 
-        // Lamparas de escritorio: apagadas en negro total (solo linterna)
-        if (!lightsBlackoutMode)
+        // Lamparas de escritorio
+        if (!lightsBlackoutMode && !(admiracionOn && admTotalBlackout))
         {
             for (size_t i = 0; i < deskLampPositions.size() && lightIndex < STREAM_MAX_POINT_LIGHTS + 8; i++)
             {
@@ -1959,17 +1909,27 @@ int main() {
                 backroomsShader->setFloat(base + "constant", 1.0f);
                 backroomsShader->setFloat(base + "linear", 0.12f);
                 backroomsShader->setFloat(base + "quadratic", 0.18f);
-                backroomsShader->setVec3(base + "ambient", glm::vec3(0.01f, 0.005f, 0.015f));
-                backroomsShader->setVec3(base + "diffuse", glm::vec3(0.28f, 0.14f, 0.35f));
-                backroomsShader->setVec3(base + "specular", glm::vec3(0.22f, 0.12f, 0.28f));
+                if (admiracionOn)
+                {
+                    backroomsShader->setVec3(base + "ambient",
+                        glm::vec3(0.06f, 0.008f, 0.006f) * admFlicker);
+                    backroomsShader->setVec3(base + "diffuse",
+                        glm::vec3(0.42f, 0.06f, 0.04f) * admFlicker);
+                    backroomsShader->setVec3(base + "specular",
+                        glm::vec3(0.28f, 0.05f, 0.04f) * admFlicker);
+                }
+                else
+                {
+                    backroomsShader->setVec3(base + "ambient", glm::vec3(0.01f, 0.005f, 0.015f));
+                    backroomsShader->setVec3(base + "diffuse", glm::vec3(0.28f, 0.14f, 0.35f));
+                    backroomsShader->setVec3(base + "specular", glm::vec3(0.22f, 0.12f, 0.28f));
+                }
                 lightIndex++;
             }
         }
         backroomsShader->setInt("numActivePointLights", lightIndex);
 
-        // Linterna: origen en el ojo (con bob) + direccion = mirada.
-        // El cono angular manda (shader); la atenuacion es suave para que el circulo
-        // SIGA al mirar y no se quede en el punto mas cercano de la pared.
+        // Linterna (sigue la camara)
         const glm::vec3 flashPos = eyePos + eyeFront * 0.12f;
         backroomsShader->setVec3("spotLight.position", flashPos);
         backroomsShader->setVec3("spotLight.direction", eyeFront);
@@ -1982,9 +1942,8 @@ int main() {
         if (flashlightOn)
         {
             backroomsShader->setVec3("spotLight.ambient", glm::vec3(0.0f));
-            if (lightsBlackoutMode)
+            if (lightsBlackoutMode || (admiracionOn && admTotalBlackout))
             {
-                // Mas suave: unifica paredes al tono "oscuro" (no quema un lado del rincon)
                 backroomsShader->setVec3("spotLight.diffuse", glm::vec3(0.72f, 0.70f, 0.62f));
                 backroomsShader->setVec3("spotLight.specular", glm::vec3(0.25f, 0.24f, 0.20f));
             }
@@ -2003,7 +1962,7 @@ int main() {
 
         float aspect = (SCR_HEIGHT > 0) ? (float)SCR_WIDTH / (float)SCR_HEIGHT : 16.0f / 9.0f;
         glm::mat4 projection = glm::perspective(glm::radians(camera.Zoom), aspect, 0.1f, 200.0f);
-        // View con head-bob (misma pose que la linterna)
+        // View con head-bob
         glm::mat4 view = glm::lookAt(eyePos, eyePos + eyeFront, eyeUp);
         backroomsShader->setMat4("projection", projection);
         backroomsShader->setMat4("view", view);
@@ -2101,10 +2060,11 @@ static void startGameFromMenu(GLFWwindow* window)
     glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
     firstMouse = true;
     glfwSetWindowTitle(window, "Backrooms - Grupo 7");
-    // Mitad de volumen + musica por rachas (estilo Minecraft)
+    // Musica por rachas en juego
     AudioBgm_EnterGameAmbient();
     AudioBgm_PhoneRingReset();
     AudioBgm_DistantVoicesReset();
+    AudioBgm_AmbientBuzzSetActive(lightPresentation == LightPresentation::Normal);
     std::cout << "[UI] COMENZAR -> fundido al juego\n";
 }
 
@@ -2116,38 +2076,6 @@ static void resumeFromPause(GLFWwindow* window)
     firstMouse = true;
     glfwSetWindowTitle(window, "Backrooms - Grupo 7");
     std::cout << "[UI] CONTINUAR\n";
-}
-
-// Reinicia el proceso lo mas rapido posible (re-exec del mismo .exe, mismo cwd).
-// Ideal para iterar iluminacion: recompilas, pausas, REINICIAR y entras de nuevo con LIGHTING_FAST_LOAD.
-static void restartApplicationFast()
-{
-    std::cout << "[UI] REINICIAR: recargando aplicacion...\n";
-    AudioBgm_Shutdown();
-
-#ifdef _WIN32
-    char path[MAX_PATH];
-    DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH)
-    {
-        std::cerr << "[UI] REINICIAR fallo: no se pudo obtener la ruta del ejecutable.\n";
-        return;
-    }
-
-    // Cerrar GLFW antes de re-exec para no dejar ventana/contexto colgados
-    glfwTerminate();
-
-    // Reemplaza este proceso por uno nuevo (cwd se conserva -> models/shaders/sounds OK)
-    intptr_t r = _execl(path, path, (char*)nullptr);
-    (void)r;
-    // Si llegamos aqui, _execl fallo
-    std::cerr << "[UI] REINICIAR fallo (_execl). Codigo errno puede indicar causa.\n";
-    std::exit(1);
-#else
-    // Fallback no-Windows: solo cierra (el usuario relanza a mano)
-    std::cerr << "[UI] REINICIAR no implementado en esta plataforma; cerrando.\n";
-    std::exit(0);
-#endif
 }
 
 // ============================================================================
@@ -2229,7 +2157,7 @@ void processInput(GLFWwindow* window)
         const bool wantS = glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS;
         const bool wantA = glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS;
         const bool wantD = glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS;
-        // Sprint tipo Minecraft: Ctrl + W (solo al avanzar)
+        // Sprint: Ctrl + W
         const bool wantCtrl =
             glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
             glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
@@ -2247,24 +2175,81 @@ void processInput(GLFWwindow* window)
         if (wantD)
             camera.ProcessKeyboard(RIGHT, deltaTime, colManager, playerIsSprinting ? 1.15f : 1.0f);
 
-        // Head-bob: mas rapido y un poco mas fuerte al sprint
+        // Balanceo de camara y pasos
         {
-            const float targetBob = playerIsWalking ? 1.0f : 0.0f;
+            const bool admShake = (lightPresentation == LightPresentation::Admiracion);
+            const float targetBob = playerIsWalking ? 1.0f : (admShake ? 0.55f : 0.0f);
             const float bobLerp = 1.0f - std::exp(-deltaTime * (playerIsWalking ? 10.0f : 8.0f));
             headBobAmount += (targetBob - headBobAmount) * bobLerp;
 
-            const float bobHz = playerIsSprinting ? 14.5f : 9.5f;
-            if (playerIsWalking)
+            const float bobHz = playerIsSprinting ? 9.2f
+                : (playerIsWalking ? 9.5f : 7.0f);
+
+            if (playerIsWalking || admShake)
                 headBobTimer += deltaTime * bobHz;
             else
                 headBobTimer += deltaTime * 2.0f;
 
-            const float bobAmp = playerIsSprinting ? 1.25f : 1.0f;
-            const float sway = std::sin(headBobTimer) * 0.055f * headBobAmount * bobAmp;
-            const float bobY = std::sin(headBobTimer * 2.0f) * 0.035f * headBobAmount * bobAmp;
-            headBobOffset = camera.Right * sway + camera.WorldUp * bobY;
+            // Amplitudes (mas fuerte en admiracion)
+            float bobAmpY = playerIsSprinting ? 1.20f : 1.0f;
+            float bobAmpX = playerIsSprinting ? 1.35f : 1.0f;
+            float baseSway = 0.055f;
+            const float despairSprint = 4.0f; // shake fuerte al correr en admiracion
+            const float hSwayScale = 0.65f;   // menos desplazamiento lateral al sprint
+            if (admShake)
+            {
+                baseSway = 0.078f;
+                if (playerIsSprinting)
+                {
+                    bobAmpY = 2.05f * despairSprint;
+                    bobAmpX = 4.50f * despairSprint * hSwayScale;
+                }
+                else if (playerIsWalking)
+                {
+                    bobAmpY = 1.75f;
+                    bobAmpX = 2.75f;
+                }
+                else
+                {
+                    bobAmpY = 0.95f;
+                    bobAmpX = 1.45f;
+                }
+            }
 
-            // Pasos al ritmo del bob (mas rapidos en sprint porque bobHz sube)
+            const float sway = std::sin(headBobTimer) * baseSway * headBobAmount * bobAmpX;
+            const float bobY = std::sin(headBobTimer * 2.0f) * 0.038f * headBobAmount * bobAmpY;
+
+            glm::vec3 offset = camera.Right * sway + camera.WorldUp * bobY;
+            if (admShake)
+            {
+                const float t = static_cast<float>(glfwGetTime());
+                // Micro-shake
+                const float shake =
+                    std::sin(t * 31.0f) * 0.42f +
+                    std::sin(t * 47.0f) * 0.33f +
+                    std::sin(t * 19.0f) * 0.25f;
+                float shakeAmp = playerIsSprinting ? 0.042f
+                    : (playerIsWalking ? 0.032f : 0.024f);
+                if (playerIsSprinting)
+                    shakeAmp *= despairSprint;
+                offset += camera.Right * (shake * shakeAmp);
+                offset += camera.WorldUp * (shake * shakeAmp * 0.70f);
+                // Balanceo lateral al correr
+                if (playerIsSprinting)
+                {
+                    offset += camera.Right * (std::sin(t * 3.8f) * 0.078f * despairSprint * hSwayScale * headBobAmount);
+                    offset += camera.Right * (std::sin(headBobTimer) * 0.055f * despairSprint * hSwayScale * headBobAmount);
+                    // Pico vertical
+                    offset += camera.WorldUp * (std::abs(std::sin(headBobTimer)) * 0.028f * despairSprint * headBobAmount);
+                }
+                else if (playerIsWalking)
+                {
+                    offset += camera.Right * (std::sin(t * 5.0f) * 0.032f * headBobAmount);
+                }
+            }
+            headBobOffset = offset;
+
+            // Pasos al ritmo del bob
             static float prevSwaySin = 0.0f;
             const float swaySin = std::sin(headBobTimer);
             if (playerIsWalking && headBobAmount > 0.35f && appState == AppState::Playing)
@@ -2274,7 +2259,6 @@ void processInput(GLFWwindow* window)
                     (prevSwaySin >= 0.0f && swaySin < 0.0f);
                 if (crossed)
                 {
-                    // Sprint: un poco mas fuertes y con pitch un poco mas alto (via footstep pitch random ya)
                     const float stepVol = playerIsSprinting ? 0.16f : 0.1375f;
                     AudioBgm_PlaySfx("sounds/footstep.wav", stepVol);
                 }
@@ -2346,7 +2330,7 @@ void mouse_button_callback(GLFWwindow* window, int button, int action, int mods)
     }
     else if (appState == AppState::Paused && uiHitAdmiracionButton(mx, my))
     {
-        toggleAdmiracionMode(); // MODO ADMIRACION (borde rojo; luz roja pendiente)
+        toggleAdmiracionMode();
     }
     else if (appState == AppState::Paused && uiHitTertiaryButton(mx, my))
     {
