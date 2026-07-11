@@ -49,7 +49,7 @@ uniform float shininess;
 uniform bool use_specular_map;
 // true = muros del nivel Backrooms. false = props (escritorio, cajas, etc.)
 uniform bool applyLevelWallpaper;
-// true = modo blackout (0319): paneles de techo se ven apagados sin luz real
+// true = modo negro total (APAGAR LUCES): sin fill, paneles apagados
 uniform bool lightsBlackout;
 
 vec3 CalcDirLight(DirLight light, vec3 normal, vec3 viewDir, vec3 albedo);
@@ -122,12 +122,11 @@ void main()
 
     float distToCamera = length(viewPos - FragPos);
 
-    // Paneles de techo: solo brillan con point light real.
-    // En blackout, sin luz cerca -> paneles casi negros (no "lamparas fantasma").
+    // Paneles de techo (nivel); en props isCeiling casi no aplica
     if (isCeiling)
     {
         float litAmount = length(result);
-        float litMask = smoothstep(0.10, 0.30, litAmount);
+        float litMask = smoothstep(0.08, 0.28, litAmount);
 
         float luma = dot(albedo, vec3(0.299, 0.587, 0.114));
         float panelMask = smoothstep(0.55, 0.82, luma);
@@ -141,19 +140,18 @@ void main()
         result += albedo * 0.32 * glow * panelMask;
 
         float darkPanel = 1.0 - glow;
-        // Blackout: apagar mas agresivo los paneles sin luz
-        float offFloor = lightsBlackout ? 0.012 : 0.28;
-        float offPanel = lightsBlackout ? 0.008 : 0.02;
+        float offFloor = lightsBlackout ? 0.01 : 0.40;
+        float offPanel = lightsBlackout ? 0.005 : 0.035;
         result *= mix(1.0, mix(offFloor, offPanel, panelMask), darkPanel);
 
         float ceilExtinct = smoothstep(85.0, 165.0, distToCamera);
         result *= (1.0 - ceilExtinct * 0.88);
     }
 
-    // Fill: en blackout total no rellenar (negro puro sin linterna)
+    // Fill del 5818e14 solo en modo claro; negro total = sin relleno
     if (!isCeiling && !lightsBlackout)
     {
-        float fill = isFloor ? 0.004 : 0.0035;
+        float fill = isFloor ? 0.014 : 0.020;
         result += albedo * fill;
     }
 
@@ -170,7 +168,7 @@ void main()
     float fogFactor = smoothstep(fogStart, fogEnd, distToCamera);
     result = mix(result, vec3(0.0), fogFactor);
 
-    // Tone map por luminancia (sin aplastar el lit)
+    // Tone map por luminancia (no por canal: no reintroduce panal)
     float lumaIn = max(dot(result, vec3(0.299, 0.587, 0.114)), 1e-5);
     float mapped = (lumaIn / (lumaIn + 0.62)) * 1.22;
     mapped = min(mapped, 0.92 + mapped * 0.06);
@@ -222,23 +220,19 @@ vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, v
     }
     else if (isWall)
     {
-        // Luz de techo ilumina en todas direcciones: wrap generoso para que
-        // en un rincon NO haya una pared negra y otra clara con focos arriba.
+        // Charcos redondos en el plano de la pared (no triangulos de Lambert)
         float planeOff = abs(dot(toLight, normal));
         vec3 onPlane = toLight - normal * dot(toLight, normal);
         float radial = length(onPlane);
 
-        float sigma = 5.5 + planeOff * 0.40;
+        float sigma = 5.2 + planeOff * 0.42;
         float circle = exp(-(radial * radial) / (2.0 * sigma * sigma));
-        float outer = 1.0 - smoothstep(sigma * 0.9, sigma * 2.5, radial);
+        float outer = 1.0 - smoothstep(sigma * 0.9, sigma * 2.4, radial);
 
-        shape = max(circle, outer * 0.45);
+        shape = max(circle, outer * 0.40);
         shape = clamp(shape, 0.0, 1.0);
 
-        // Half-Lambert suave (min ~0.42): ambas caras del rincon legibles
-        float facing = ndotl * 0.5 + 0.5;
-        facing = facing * facing;
-        facing = mix(0.42, 1.0, facing);
+        float facing = 0.55 + 0.45 * max(ndotl, 0.0);
         diff = facing;
     }
     else if (isFloorSurf)
@@ -246,8 +240,8 @@ vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, v
         float hl = ndotl * 0.5 + 0.5;
         diff = hl * hl;
         float horiz = length(vec2(toLight.x, toLight.z));
-        float floorCircle = exp(-(horiz * horiz) / (2.0 * 7.0 * 7.0));
-        shape = mix(0.50, 1.0, floorCircle);
+        float floorCircle = exp(-(horiz * horiz) / (2.0 * 7.5 * 7.5));
+        shape = mix(0.55, 1.0, floorCircle);
     }
     else
     {
@@ -260,9 +254,9 @@ vec3 CalcPointLight(PointLight light, vec3 normal, vec3 fragPos, vec3 viewDir, v
 
     float attenPhys = 1.0 / (light.constant + light.linear * distance
                            + light.quadratic * (distance * distance));
-    float attenuation = isWall ? pow(max(attenPhys, 1e-6), 0.85) : attenPhys;
+    float attenuation = isWall ? pow(max(attenPhys, 1e-6), 0.82) : attenPhys;
 
-    float ambShape = isWall ? mix(0.40, 0.90, shape) : 1.0;
+    float ambShape = isWall ? mix(0.35, 0.85, shape) : 1.0;
     float difShape = isWall ? shape : shape;
 
     vec3 ambient = light.ambient * albedo * attenuation * ambShape;

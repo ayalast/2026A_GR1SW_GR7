@@ -67,10 +67,9 @@ static bool uiClickLatch = false;       // evita multi-click el mismo frame
 // Culling por distancia al DIBUJAR (props se precargan en splash; sin stream al caminar)
 static const float STREAM_DRAW_RADIUS   = 55.0f; // no dibuja instancias muy lejanas
 static const float STREAM_SHADOW_RADIUS = 32.0f; // sombras solo cerca
-// Radio MUY grande + muchos slots: si el radio es chico solo se encienden luces
-// cerca del jugador y parece una "linterna circular" al caminar sin F.
-static const float STREAM_LIGHT_RADIUS  = 200.0f;
-static const int   STREAM_MAX_POINT_LIGHTS = 96;
+// Valores exactos del commit 5818e14 (modo luces encendidas)
+static const float STREAM_LIGHT_RADIUS  = 100.0f;
+static const int   STREAM_MAX_POINT_LIGHTS = 48;
 
 // --- Iteracion de iluminacion (arranque SUPER rapido) ---
 // true  = solo mapa visual + colisiones + luces. Sin props, border, anclas de pared,
@@ -698,7 +697,7 @@ static void applyCeilingLightMode(std::vector<CeilingLight>& lights)
         cl.isOn = lightsBlackoutMode ? cl.onTotalBlack : cl.onClear;
         if (cl.isOn) ++on; else ++off;
     }
-    std::cout << "[Light] Modo " << (lightsBlackoutMode ? "NEGRO TOTAL (solo linterna)" : "CLARO (zonas lit/dark)")
+    std::cout << "[Light] Modo " << (lightsBlackoutMode ? "NEGRO TOTAL (solo linterna)" : "CLARO (5818e14 exacto)")
               << " -> ON=" << on << " OFF=" << off << "\n";
 }
 
@@ -712,26 +711,32 @@ static void toggleLightsBlackoutMode()
 
 // ============================================================================
 // GENERAR LUCES DE TECHO
-// Modo CLARO  = layout 0319 (zonas lit + dark locales)
+// Modo CLARO  = EXACTO commit 5818e14 (zonas dark/lit + tubos)
 // Modo OSCURO = TODAS apagadas (negro total + linterna)
 // ============================================================================
 void findCeilingLights(const Model& model, const glm::vec3& worldOffset, std::vector<CeilingLight>& lights)
 {
     (void)model;
+    // Semilla fija: zonas dark/lit reproducibles (idéntica a 5818e14)
     std::mt19937 rng(20260710u);
     std::uniform_real_distribution<float> roll(0.0f, 1.0f);
 
+    // === VARIABLES DE CALIBRACIÓN (mismas del grupo / 5818e14) ===
     float offsetX = 2.9f;
     float offsetZ = -2.3f;
     float spacingX = 6.0f;
     float spacingZ = 8.0f;
+    // ==================================================
 
     float xMin = -182.4f + worldOffset.x;
     float xMax = 194.8f + worldOffset.x;
     float zMin = -185.7f + worldOffset.z;
     float zMax = 191.5f + worldOffset.z;
+
     float ceilY = 8.565f + worldOffset.y - 1.2f;
 
+    // Zonas grandes: pasillos/cuartos enteros oscuros (commit 5818e14)
+    const float zoneSize = 28.0f;
     using ZoneKey = std::pair<int, int>;
     struct ZoneKeyHash
     {
@@ -740,47 +745,53 @@ void findCeilingLights(const Model& model, const glm::vec3& worldOffset, std::ve
             return std::hash<int>{}(k.first) ^ (std::hash<int>{}(k.second) << 1);
         }
     };
-
-    // Modo CLARO = ex-oscuro 0319d11 (cuartos/pasillos dark con 0 tubos; resto lit)
-    const float zoneSize = 40.0f;
     auto zoneKey = [zoneSize](float x, float z) -> ZoneKey {
-        return { static_cast<int>(std::floor(x / zoneSize)),
-                 static_cast<int>(std::floor(z / zoneSize)) };
-    };
-    auto isDarkRoom = [](int ix, int iz) -> bool {
-        if ((ix + iz * 2) % 5 == 0) return true;
-        if ((ix * 2 + iz) % 5 == 2) return true;
-        if ((ix % 3 == 1) && (iz % 3 == 1)) return true;
-        return false;
+        int ix = static_cast<int>(std::floor(x / zoneSize));
+        int iz = static_cast<int>(std::floor(z / zoneSize));
+        return { ix, iz };
     };
 
+    // Primera pasada: decidir si cada celda es dark (true) o lit (false)
     std::unordered_map<ZoneKey, bool, ZoneKeyHash> zoneIsDark;
     for (float x = xMin + spacingX * 0.5f + offsetX; x < xMax; x += spacingX)
+    {
         for (float z = zMin + spacingZ * 0.5f + offsetZ; z < zMax; z += spacingZ)
         {
             ZoneKey k = zoneKey(x, z);
-            if (zoneIsDark.find(k) == zoneIsDark.end())
-                zoneIsDark[k] = isDarkRoom(k.first, k.second);
+            if (zoneIsDark.find(k) != zoneIsDark.end())
+                continue;
+            // ~38% de celdas oscuras de entrada
+            zoneIsDark[k] = roll(rng) < 0.38f;
         }
+    }
+
+    // Segunda pasada: agrupar vecinos (manchas / pasillos continuos)
     std::unordered_map<ZoneKey, bool, ZoneKeyHash> zoneDarkSmoothed = zoneIsDark;
     for (const auto& kv : zoneIsDark)
     {
-        if (!kv.second) continue;
-        const int ix = kv.first.first, iz = kv.first.second;
-        int darkOrtho = 0;
-        const int ox[4] = { 1, -1, 0, 0 };
-        const int oz[4] = { 0, 0, 1, -1 };
-        for (int i = 0; i < 4; ++i)
+        const int ix = kv.first.first;
+        const int iz = kv.first.second;
+        int darkNeighbors = 0;
+        for (int dx = -1; dx <= 1; ++dx)
         {
-            auto it = zoneIsDark.find({ ix + ox[i], iz + oz[i] });
-            if (it != zoneIsDark.end() && it->second) darkOrtho++;
+            for (int dz = -1; dz <= 1; ++dz)
+            {
+                if (dx == 0 && dz == 0) continue;
+                ZoneKey nk{ ix + dx, iz + dz };
+                auto it = zoneIsDark.find(nk);
+                if (it != zoneIsDark.end() && it->second)
+                    darkNeighbors++;
+            }
         }
-        if (darkOrtho == 0)
+        if (darkNeighbors >= 2)
+            zoneDarkSmoothed[kv.first] = true;
+        else if (darkNeighbors == 0 && kv.second && roll(rng) < 0.45f)
             zoneDarkSmoothed[kv.first] = false;
     }
 
     lights.clear();
-    int clearOn = 0;
+    int onCount = 0;
+    int offCount = 0;
     for (float x = xMin + spacingX * 0.5f + offsetX; x < xMax; x += spacingX)
     {
         for (float z = zMin + spacingZ * 0.5f + offsetZ; z < zMax; z += spacingZ)
@@ -789,23 +800,29 @@ void findCeilingLights(const Model& model, const glm::vec3& worldOffset, std::ve
             cl.position = glm::vec3(x, ceilY, z);
 
             ZoneKey k = zoneKey(x, z);
-            bool darkZone = zoneDarkSmoothed.count(k) && zoneDarkSmoothed[k];
-            // CLARO: dark zone = 0 tubos; lit = casi todas ON
-            cl.onClear = darkZone ? false : (roll(rng) > 0.08f);
-            // OSCURO TOTAL: ninguna lampara de techo
+            bool darkZone = zoneDarkSmoothed.count(k) ? zoneDarkSmoothed[k] : false;
+
+            // Layout EXACTO 5818e14 para modo claro
+            if (darkZone)
+                cl.onClear = roll(rng) < 0.04f; // casi todas apagadas
+            else
+                cl.onClear = roll(rng) > 0.08f; // casi todas encendidas
+
+            // Negro total: ninguna
             cl.onTotalBlack = false;
 
             cl.isOn = lightsBlackoutMode ? cl.onTotalBlack : cl.onClear;
-            if (cl.onClear) clearOn++;
+            if (cl.onClear) onCount++;
+            else offCount++;
             lights.push_back(cl);
         }
     }
 
-    std::cout << "Ceiling lights: total=" << lights.size()
-              << " | modo CLARO ON~" << clearOn
-              << " | modo NEGRO=0 tubos en todo el mapa"
-              << " | actual=" << (lightsBlackoutMode ? "NEGRO" : "CLARO") << "\n";
-    std::cout << "[Light] Pausa: APAGAR LUCES = negro total (linterna). ENCENDER = modo claro con zonas.\n";
+    std::cout << "Ceiling lights (5818e14 clear layout): total=" << lights.size()
+              << " clear-ON=" << onCount << " clear-OFF=" << offCount
+              << " zone=" << zoneSize << "u | negro-total=0 tubes"
+              << " | actual=" << (lightsBlackoutMode ? "NEGRO" : "CLARO=5818e14") << "\n";
+    std::cout << "[Light] ENCENDER = iluminacion exacta 5818e14. APAGAR = mapa negro + linterna.\n";
 }
 
 
@@ -1753,7 +1770,7 @@ int main() {
             size_t i = nearLightIndices[si];
             std::string base = "pointLights[" + std::to_string(lightIndex) + "].";
             backroomsShader->setVec3(base + "position", ceilingLights[i].position);
-            // Alcance "bueno" de antes: ilumina el espacio lit de forma pareja (no charcos duros)
+            // Params EXACTOS commit 5818e14
             backroomsShader->setFloat(base + "constant", 1.0f);
             backroomsShader->setFloat(base + "linear", 0.048f);
             backroomsShader->setFloat(base + "quadratic", 0.0055f);
@@ -1769,16 +1786,15 @@ int main() {
             if (minDistance < 15.0f)
                 monsterFactor = glm::clamp((minDistance - 4.0f) / 11.0f, 0.12f, 1.0f);
 
-            // Ambient mas alto: las 2 paredes de un rincon reciben luz (isotropo-ish)
+            // Lit agradable (5818e14)
             glm::vec3 baseColor(0.96f, 0.93f, 0.86f);
-            glm::vec3 diffuse = baseColor * 0.48f * monsterFactor;
-            glm::vec3 specular = baseColor * 0.06f * monsterFactor;
-            glm::vec3 ambient = baseColor * 0.032f * monsterFactor;
+            glm::vec3 diffuse = baseColor * 0.46f * monsterFactor;
+            glm::vec3 specular = baseColor * 0.07f * monsterFactor;
+            glm::vec3 ambient = baseColor * 0.028f * monsterFactor;
 
-            // Fade SOLO muy lejos (antes a ~72u se notaba un "charco" que te seguia).
-            // Hasta ~150u la luz va a full; luego cae suave hasta el radio de stream.
+            // Fade 5818e14: desde 72u
             float distToCam = glm::distance(camera.Position, ceilingLights[i].position);
-            float distanceFade = 1.0f - glm::clamp((distToCam - 150.0f) / 50.0f, 0.0f, 1.0f);
+            float distanceFade = 1.0f - glm::clamp((distToCam - 72.0f) / 28.0f, 0.0f, 1.0f);
             diffuse *= distanceFade;
             specular *= distanceFade;
             ambient *= distanceFade;
